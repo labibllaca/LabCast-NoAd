@@ -7,8 +7,13 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.AsrWindowEntity
 import com.example.data.AsrWindowStore
 import com.example.data.EpisodeEntity
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,19 +35,25 @@ class VozScanControllerTest {
         downloadLocalPath = "/tmp/e1.mp3"
     )
 
-    private class FakeEngine(var downloaded: Boolean = true) : VozEngine {
+    private class FakeEngine(
+        var downloaded: Boolean = true,
+        var failDownload: Boolean = false
+    ) : VozEngine {
         val calls = mutableListOf<FloatArray>()
         var downloadCalls = 0
+        var beforeTranscribe: suspend () -> Unit = {}
 
         override fun isDownloaded(): Boolean = downloaded
 
         override suspend fun download() {
             downloadCalls++
+            if (failDownload) throw IllegalStateException("model download failed")
             downloaded = true
         }
 
         override suspend fun transcribe(samples: FloatArray, sampleRate: Double): Transcription {
             calls.add(samples)
+            beforeTranscribe()
             return Transcription(
                 "Sponsored by NordVPN and now back to the show",
                 listOf(
@@ -165,6 +176,98 @@ class VozScanControllerTest {
         val published = mutableListOf<ScanProgress>()
         controller(FakeEngine()).scan(episode, emptyList()) { published.add(it) }
         assertTrue(published.any { it.skipRanges.isNotEmpty() })
+    }
+
+    @Test
+    fun reportsPreparingDownloadingScanningAndCompletePhases() = runBlocking {
+        val published = mutableListOf<ScanProgress>()
+
+        controller(FakeEngine(downloaded = false)).scan(episode, emptyList()) { published.add(it) }
+
+        assertTrue(published.all { it.episodeId == "e1" })
+        val phases = published.map { it.phase }
+        assertEquals(ScanPhase.PREPARING, phases.first())
+        val downloadIndex = phases.indexOf(ScanPhase.DOWNLOADING_MODEL)
+        val scanIndex = phases.indexOf(ScanPhase.SCANNING)
+        assertTrue(downloadIndex > 0)
+        assertTrue(scanIndex > downloadIndex)
+        assertEquals(ScanPhase.COMPLETE, phases.last())
+    }
+
+    @Test
+    fun reportsNoWindowsWhenPlannerHasNoCandidates() = runBlocking {
+        val published = mutableListOf<ScanProgress>()
+
+        controller(FakeEngine()).scan(episode.copy(durationSeconds = 0L), emptyList()) {
+            published.add(it)
+        }
+
+        assertEquals(listOf(ScanPhase.PREPARING, ScanPhase.NO_WINDOWS), published.map { it.phase })
+        assertTrue(published.all { it.episodeId == "e1" })
+    }
+
+    @Test
+    fun reportsNoAudioWhenPathIsMissing() = runBlocking {
+        val published = mutableListOf<ScanProgress>()
+        val missingAudioController = VozScanController(
+            context = ApplicationProvider.getApplicationContext<Context>(),
+            store = FakeStore(),
+            engineFactory = { FakeEngine() },
+            reader = FakeReader(),
+            pathResolver = { null }
+        )
+
+        missingAudioController.scan(episode, emptyList()) { published.add(it) }
+
+        assertEquals(ScanPhase.NO_AUDIO, published.last().phase)
+        assertTrue(published.all { it.episodeId == "e1" })
+    }
+
+    @Test
+    fun reportsFailureWhenModelDownloadFails() = runBlocking {
+        val published = mutableListOf<ScanProgress>()
+
+        controller(FakeEngine(downloaded = false, failDownload = true))
+            .scan(episode, emptyList()) { published.add(it) }
+
+        assertTrue(published.any { it.phase == ScanPhase.DOWNLOADING_MODEL })
+        assertEquals(ScanPhase.FAILED, published.last().phase)
+        assertTrue(published.last().message.isNotBlank())
+    }
+
+    @Test
+    fun reportsWindowProgressAndPartialText() = runBlocking {
+        val published = mutableListOf<ScanProgress>()
+
+        controller(FakeEngine()).scan(episode, emptyList()) { published.add(it) }
+
+        val progress = published.first {
+            it.phase == ScanPhase.SCANNING && it.text.contains("Sponsored by NordVPN")
+        }
+        assertTrue(progress.total > 0)
+        assertTrue(progress.completed in 0..progress.total)
+        assertTrue(progress.wordCount > 0)
+        assertTrue(progress.cueCount > 0)
+    }
+
+    @Test
+    fun cancellationDoesNotReportComplete() = runBlocking {
+        val transcribing = CompletableDeferred<Unit>()
+        val engine = FakeEngine().apply {
+            beforeTranscribe = {
+                transcribing.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val published = mutableListOf<ScanProgress>()
+        val scanJob = launch {
+            controller(engine).scan(episode, emptyList()) { published.add(it) }
+        }
+
+        transcribing.await()
+        scanJob.cancelAndJoin()
+
+        assertFalse(published.any { it.phase == ScanPhase.COMPLETE })
     }
 
     @Test
