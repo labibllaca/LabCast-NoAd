@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.ImeAction
 import com.example.data.EpisodeEntity
 import com.example.data.PodcastEntity
 import com.example.network.PodcastSource
+import com.example.player.ScanPhase
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.WifiOff
@@ -4489,6 +4490,7 @@ fun FullPlayerScreen(
                 transcriptSegments = transcriptSegments,
                 playbackPositionMs = playbackPositionMs,
                 episodeTitle = episode!!.title,
+                episodeId = episode!!.id,
                 viewModel = viewModel,
                 onSegmentSelected = { startMs ->
                     viewModel.seekTo(startMs)
@@ -4684,22 +4686,20 @@ fun TranscriptBottomSheet(
     transcriptSegments: List<com.example.data.TranscriptSegment>,
     playbackPositionMs: Long,
     episodeTitle: String,
+    episodeId: String,
     viewModel: PodcastViewModel,
     onSegmentSelected: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = LocalCustomColors.current
     val primaryAccent = if (colors.isDark) CyberGreen else LightPrimary
-    val primaryAccentGlow = if (colors.isDark) CyberGreenGlow else LightPrimary
     val adAccent = if (colors.isDark) AdGold else Color(0xFFD97706)
 
     var searchQuery by remember { mutableStateOf("") }
     var filterSponsorsOnly by remember { mutableStateOf(false) }
 
-    val isSttScanning by viewModel.isSttScanning.collectAsStateWithLifecycle()
-    val sttLiveText by viewModel.sttLiveText.collectAsStateWithLifecycle()
-    val sttMatchedKeywords by viewModel.sttMatchedKeywords.collectAsStateWithLifecycle()
-    val sttConfidenceScore by viewModel.sttConfidenceScore.collectAsStateWithLifecycle()
+    val latestVozScanProgress by viewModel.vozScanProgress.collectAsStateWithLifecycle()
+    val scanProgress = scanProgressForEpisode(latestVozScanProgress, episodeId)
     val isTranscriptRefreshing by viewModel.isTranscriptRefreshing.collectAsStateWithLifecycle()
     val suggestedAdChunks by viewModel.suggestedAdChunks.collectAsStateWithLifecycle()
 
@@ -4821,7 +4821,24 @@ fun TranscriptBottomSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Speech-To-Text (STT) Live Ad Keyword Scanner Console Card
+            val activeScan = scanProgress?.phase in setOf(
+                ScanPhase.PREPARING,
+                ScanPhase.DOWNLOADING_MODEL,
+                ScanPhase.SCANNING
+            )
+            val scanStatus = if (scanProgress == null) {
+                "No targeted audio scan has reported progress for this episode yet."
+            } else when (scanProgress.phase) {
+                ScanPhase.PREPARING -> scanProgress.message.ifBlank { "Preparing audio windows…" }
+                ScanPhase.DOWNLOADING_MODEL -> scanProgress.message.ifBlank { "Preparing the speech model…" }
+                ScanPhase.SCANNING -> "Transcribing selected ad windows (${scanProgress.completed}/${scanProgress.total})"
+                ScanPhase.COMPLETE -> scanProgress.message.ifBlank { "Targeted audio scan complete" }
+                ScanPhase.NO_WINDOWS -> scanProgress.message.ifBlank { "No ad windows were selected for scanning" }
+                ScanPhase.NO_AUDIO -> scanProgress.message.ifBlank { "Episode audio is unavailable" }
+                ScanPhase.FAILED -> scanProgress.message.ifBlank { "Targeted audio scan failed" }
+                ScanPhase.CANCELLED -> scanProgress.message.ifBlank { "Targeted audio scan cancelled" }
+            }
+
             Card(
                 colors = CardDefaults.cardColors(containerColor = if (colors.isDark) DarkCharcoal else LightCard),
                 shape = RoundedCornerShape(14.dp),
@@ -4829,10 +4846,10 @@ fun TranscriptBottomSheet(
                     .fillMaxWidth()
                     .border(
                         1.dp,
-                        if (sttMatchedKeywords.isNotEmpty()) adAccent else primaryAccent.copy(alpha = 0.4f),
+                        if ((scanProgress?.cueCount ?: 0) > 0) adAccent else primaryAccent.copy(alpha = 0.4f),
                         RoundedCornerShape(14.dp)
                     )
-                    .testTag("stt_ad_scanner_card")
+                    .testTag("voz_ad_scan_card")
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(
@@ -4844,94 +4861,79 @@ fun TranscriptBottomSheet(
                             Icon(
                                 Icons.Default.RecordVoiceOver,
                                 contentDescription = null,
-                                tint = if (isSttScanning) primaryAccent else colors.textMuted,
+                                tint = if (activeScan) primaryAccent else colors.textMuted,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Speech-To-Text (STT) Ad Keyword Scanner",
+                                text = "Targeted Ad-Window Audio Scan",
                                 color = colors.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
-
-                        Button(
-                            onClick = { viewModel.toggleSttScanner() },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isSttScanning) primaryAccent else (if (colors.isDark) DarkCharcoal else LightCanvas),
-                                contentColor = if (isSttScanning) (if (colors.isDark) ObsidianBlack else Color.White) else colors.textPrimary
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            border = if (!isSttScanning) BorderStroke(1.dp, colors.itemBorder) else null,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.height(28.dp).testTag("button_toggle_stt")
-                        ) {
-                            Text(
-                                text = if (isSttScanning) "Scanning ON" else "Start STT",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
+                        if (activeScan) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = primaryAccent,
+                                strokeWidth = 2.dp
                             )
                         }
                     }
 
-                    if (isSttScanning || sttLiveText.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = scanStatus,
+                        color = if (scanProgress?.phase == ScanPhase.FAILED) adAccent else colors.textMuted,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+
+                    if (scanProgress != null && scanProgress.total > 0) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        if (scanProgress.phase == ScanPhase.SCANNING) {
+                            val fraction = scanProgress.completed.toFloat() / scanProgress.total.coerceAtLeast(1)
+                            LinearProgressIndicator(
+                                progress = { fraction.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(3.dp),
+                                color = primaryAccent,
+                                trackColor = colors.itemBorder
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                        Text(
+                            text = "${scanProgress.completed}/${scanProgress.total} windows · " +
+                                "${scanProgress.wordCount} words · ${scanProgress.cueCount} ad cues",
+                            color = colors.textMuted,
+                            fontSize = 10.sp
+                        )
+                    }
+
+                    if (scanProgress != null && scanProgress.text.isNotBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Live Transcribed Speech:",
+                            text = "Partial text from selected audio windows (not a full transcript)",
                             color = colors.textMuted,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = if (sttLiveText.isNotEmpty()) "\"$sttLiveText\"" else "Listening for live audio speech...",
+                            text = scanProgress.text,
                             color = colors.textPrimary,
                             fontSize = 11.sp,
-                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                            lineHeight = 15.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (scanProgress == null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Checks selected ad windows during playback analysis; it does not create a full episode transcript.",
+                            color = colors.textMuted,
+                            fontSize = 10.sp,
                             lineHeight = 14.sp
                         )
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        // Matched ad keywords badges
-                        Column(
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Ad Keywords Found",
-                                color = colors.textMuted,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-
-                            if (sttMatchedKeywords.isEmpty()) {
-                                Text(
-                                    text = "None in current speech window",
-                                    color = primaryAccentGlow,
-                                    fontSize = 10.sp
-                                )
-                            } else {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    items(sttMatchedKeywords) { kw ->
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = AdGold.copy(alpha = 0.25f),
-                                            border = BorderStroke(1.dp, AdGold)
-                                        ) {
-                                            Text(
-                                                text = "⚠️ $kw",
-                                                color = adAccent,
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Black,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }

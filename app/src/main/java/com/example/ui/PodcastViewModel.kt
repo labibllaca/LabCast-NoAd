@@ -20,11 +20,14 @@ import com.example.player.ManualAdMarkSession
 import com.example.player.ManualAdSkipSelection
 import com.example.player.AutoSkipSelection
 import com.example.player.SkipRange
+import com.example.player.ScanPhase
+import com.example.player.ScanProgress
 import com.example.player.VozScanController
 import com.example.service.PodcastMediaService
 import com.example.shortcuts.AppShortcuts
 import com.example.shortcuts.RecentEpisodes
 import com.example.util.EpisodeDownloader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -340,19 +343,6 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     private val _lastAcousticAdAlert = MutableStateFlow<AcousticAdSegment?>(null)
     val lastAcousticAdAlert: StateFlow<AcousticAdSegment?> = _lastAcousticAdAlert.asStateFlow()
 
-    // Speech-To-Text (STT) Live Ad Keyword Scanner State
-    private val _isSttScanning = MutableStateFlow(false)
-    val isSttScanning: StateFlow<Boolean> = _isSttScanning.asStateFlow()
-
-    private val _sttLiveText = MutableStateFlow("")
-    val sttLiveText: StateFlow<String> = _sttLiveText.asStateFlow()
-
-    private val _sttMatchedKeywords = MutableStateFlow<List<String>>(emptyList())
-    val sttMatchedKeywords: StateFlow<List<String>> = _sttMatchedKeywords.asStateFlow()
-
-    private val _sttConfidenceScore = MutableStateFlow(0f)
-    val sttConfidenceScore: StateFlow<Float> = _sttConfidenceScore.asStateFlow()
-
     // Phase 2: Intro Music / Theme Jingle Skipper (e.g., Art of Manliness ~28s intro)
     private val _isIntroSkipEnabled = MutableStateFlow(true)
     val isIntroSkipEnabled: StateFlow<Boolean> = _isIntroSkipEnabled.asStateFlow()
@@ -363,12 +353,10 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     // Phase 3 & 4: Transcript Ad Intervals ("Sponsors" -> "And now back to the show")
     private val _detectedTranscriptAds = MutableStateFlow<List<AdSkipInterval>>(emptyList())
     val detectedTranscriptAds: StateFlow<List<AdSkipInterval>> = _detectedTranscriptAds.asStateFlow()
-    private val _vozTranscript = MutableStateFlow("")
-    val vozTranscript: StateFlow<String> = _vozTranscript.asStateFlow()
     private val _vozModelStatus = MutableStateFlow("Voz: nicht heruntergeladen")
     val vozModelStatus: StateFlow<String> = _vozModelStatus.asStateFlow()
-    private val _isVozScanning = MutableStateFlow(false)
-    val isVozScanning: StateFlow<Boolean> = _isVozScanning.asStateFlow()
+    private val _vozScanProgress = MutableStateFlow<ScanProgress?>(null)
+    val vozScanProgress: StateFlow<ScanProgress?> = _vozScanProgress.asStateFlow()
 
     private var lastSkippedTranscriptAdId: String? = null
 
@@ -396,44 +384,6 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
 
     fun removeEpisodeFromQueue(episodeId: String) {
         _upNextQueue.value = _upNextQueue.value.filter { it.id != episodeId }
-    }
-
-    private val adKeywordDictionary = listOf(
-        "werbung", "werbepartner", "sponsor", "sponsorship", "sponsored by",
-        "brought to you by", "discount code", "promo code", "promocode", "special offer",
-        "commercial break", "ad break", "partner", "buy now", "link in description",
-        "ag1", "athletic greens", "betterhelp", "nordvpn", "expressvpn", "manscaped",
-        "square space", "babbel", "audible", "factor meals", "shopify"
-    )
-
-    fun toggleSttScanner() {
-        _isSttScanning.value = !_isSttScanning.value
-        if (_isSttScanning.value) {
-            _sponsorSkipEvent.value = "Speech-to-Text STT Scanner Aktiviert"
-            scanSpeechTextForAds("")
-        } else {
-            _sttMatchedKeywords.value = emptyList()
-            _sttConfidenceScore.value = 0f
-            _sttLiveText.value = ""
-        }
-    }
-
-    fun scanSpeechTextForAds(customText: String) {
-        _sttLiveText.value = customText
-        val lowerText = customText.lowercase(java.util.Locale.ROOT)
-        val matched = adKeywordDictionary.filter { keyword ->
-            lowerText.contains(keyword)
-        }
-        _sttMatchedKeywords.value = matched
-        if (matched.isNotEmpty()) {
-            val score = (matched.size * 0.35f + 0.30f).coerceAtMost(0.98f)
-            _sttConfidenceScore.value = score
-            if (_isAutoAdSkipEnabled.value) {
-                _sponsorSkipEvent.value = "STT Ad Keyword erkannt: ${matched.joinToString(", ")}"
-            }
-        } else {
-            _sttConfidenceScore.value = 0.05f
-        }
     }
 
     // Transcript refresh state
@@ -1543,23 +1493,54 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                 )
                 val vozResult = try {
                     vozController.scan(currentEp, siblingEpisodes) { progress ->
-                        viewModelScope.launch(Dispatchers.Main) {
-                            _isVozScanning.value = true
-                            _vozModelStatus.value = "Voz: bereit"
-                            _vozTranscript.value = progress.text
-                            _detectedTranscriptAds.value = (
-                                manualAdIntervals + transcriptAds + vozIntervals(progress.skipRanges)
-                                ).distinctBy { it.id }
-                            Log.i(
-                                "PodcastPlayer",
-                                "Voz: Fenster ${progress.completed}/${progress.total}: " +
-                                    "${progress.wordCount} Wörter, ${progress.cueCount} Cues."
+                        _vozScanProgress.value = progress
+                        _vozModelStatus.value = when (progress.phase) {
+                            ScanPhase.PREPARING -> "Voz: bereitet Scan vor"
+                            ScanPhase.DOWNLOADING_MODEL -> "Voz: Modell wird geladen"
+                            ScanPhase.SCANNING -> "Voz: bereit"
+                            ScanPhase.COMPLETE -> "Voz: Scan abgeschlossen"
+                            ScanPhase.NO_WINDOWS -> "Voz: keine Werbefenster gefunden"
+                            ScanPhase.NO_AUDIO, ScanPhase.FAILED -> "Voz: nicht verfügbar"
+                            ScanPhase.CANCELLED -> "Voz: Scan abgebrochen"
+                        }
+                        _detectedTranscriptAds.value = (
+                            manualAdIntervals + transcriptAds + vozIntervals(progress.skipRanges)
+                            ).distinctBy { it.id }
+                        Log.i(
+                            "PodcastPlayer",
+                            "Voz ${progress.phase}: Fenster ${progress.completed}/${progress.total}: " +
+                                "${progress.wordCount} Wörter, ${progress.cueCount} Cues."
+                        )
+                    }
+                } catch (error: CancellationException) {
+                    _vozScanProgress.value
+                        ?.takeIf { it.episodeId == currentEp.id }
+                        ?.let { cancelled ->
+                            _vozScanProgress.value = cancelled.copy(
+                                phase = ScanPhase.CANCELLED,
+                                message = "Scan cancelled"
                             )
                         }
-                    }
+                    throw error
+                } catch (error: Exception) {
+                    _vozScanProgress.value
+                        ?.takeIf { it.episodeId == currentEp.id }
+                        ?.let { failed ->
+                            _vozScanProgress.value = failed.copy(
+                                phase = ScanPhase.FAILED,
+                                message = "Targeted audio scan failed"
+                            )
+                        }
+                    throw error
                 } finally {
-                    withContext(Dispatchers.Main) {
-                        _isVozScanning.value = false
+                    val lastProgress = _vozScanProgress.value
+                    if (lastProgress != null && lastProgress.episodeId == currentEp.id &&
+                        lastProgress.phase in setOf(ScanPhase.PREPARING, ScanPhase.DOWNLOADING_MODEL, ScanPhase.SCANNING)
+                    ) {
+                        _vozScanProgress.value = lastProgress.copy(
+                            phase = ScanPhase.FAILED,
+                            message = "Targeted audio scan stopped"
+                        )
                     }
                 }
 

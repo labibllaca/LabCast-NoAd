@@ -114,6 +114,7 @@ class TranscriptCardLayoutTest {
                     transcriptSegments = segments,
                     playbackPositionMs = 0L,
                     episodeTitle = "Test episode",
+                    episodeId = "test-episode",
                     viewModel = viewModel,
                     onSegmentSelected = {},
                     onDismiss = {}

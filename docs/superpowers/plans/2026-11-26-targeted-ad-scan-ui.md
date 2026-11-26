@@ -41,7 +41,7 @@
 - [x] **Step 2: Run focused tests** with `sh gradlew testDebugUnitTest --tests com.example.player.VozScanControllerTest`; confirm the new phase/outcome assertions fail.
 - [x] **Step 3: Implement typed phases** in `ScanProgress`; emit `PREPARING` before setup, `DOWNLOADING_MODEL` when applicable, `SCANNING` before processing and after each window, then `COMPLETE`. Emit `NO_WINDOWS`, `NO_AUDIO`, or `FAILED` for those outcomes, with a user-safe message and episode ID. Preserve current window selection, caching, and per-window continuation behavior.
 - [x] **Step 4: Re-run focused tests** and confirm all `VozScanControllerTest` cases pass.
-- [ ] **Step 5: Commit** as `feat: report targeted Voz scan progress`.
+- [x] **Step 5: Commit** as `feat: report targeted Voz scan progress`.
 
 ### Task 2: Replace the fake live scanner with Voz state in the transcript sheet
 
@@ -56,10 +56,10 @@
 - Produces: `val vozScanProgress: StateFlow<ScanProgress?>` on `PodcastViewModel`.
 - Produces: `internal fun scanProgressForEpisode(progress: ScanProgress?, episodeId: String): ScanProgress?` in `VozScanPresentation.kt`.
 
-- [ ] **Step 1: Add failing test** `hidesProgressForAnotherEpisode` asserting the helper returns the progress for a matching episode and `null` for a different episode or null progress.
-- [ ] **Step 2: Run focused test** with `sh gradlew testDebugUnitTest --tests com.example.ui.VozScanPresentationTest`; confirm it fails because the helper is absent.
-- [ ] **Step 3: Implement episode filtering and ViewModel state**: add `vozScanProgress`, publish controller callbacks directly, and publish `FAILED` on scan exceptions or `CANCELLED` on cancellation for the same episode only. Retain the last terminal state for display.
-- [ ] **Step 4: Replace fake STT state/UI**: remove `toggleSttScanner`, its empty-string keyword scan and scanner-only state; keep unrelated transcript/ad logic. Pass `episode.id` into `TranscriptBottomSheet` and use `scanProgressForEpisode` to prevent stale status from appearing for another episode.
-- [ ] **Step 5: Render the scan presentation**: label it as a Voz targeted ad-window scan; show preparing/model-download/transcribing/completed/no-window/no-audio/failure/cancelled states, real window progress and counts, and partial recognized text as targeted-window output—not a full episode transcript. Keep the RSS refresh button and spinner separate.
-- [ ] **Step 6: Run full verification** with `sh gradlew testDebugUnitTest assembleDebug`; expected: `BUILD SUCCESSFUL`. Do not run device/UI tests.
+- [x] **Step 1: Add failing test** `hidesProgressForAnotherEpisode` asserting the helper returns the progress for a matching episode and `null` for a different episode or null progress.
+- [x] **Step 2: Run focused test** with `sh gradlew testDebugUnitTest --tests com.example.ui.VozScanPresentationTest`; confirm it fails because the helper is absent.
+- [x] **Step 3: Implement episode filtering and ViewModel state**: add `vozScanProgress`, publish controller callbacks directly, and publish `FAILED` on scan exceptions or `CANCELLED` on cancellation for the same episode only. Retain the last terminal state for display.
+- [x] **Step 4: Replace fake STT state/UI**: remove `toggleSttScanner`, its empty-string keyword scan and scanner-only state; keep unrelated transcript/ad logic. Pass `episode.id` into `TranscriptBottomSheet` and use `scanProgressForEpisode` to prevent stale status from appearing for another episode.
+- [x] **Step 5: Render the scan presentation**: label it as a Voz targeted ad-window scan; show preparing/model-download/transcribing/completed/no-window/no-audio/failure/cancelled states, real window progress and counts, and partial recognized text as targeted-window output—not a full episode transcript. Keep the RSS refresh button and spinner separate.
+- [x] **Step 6: Run full verification** with `sh gradlew testDebugUnitTest assembleDebug`; expected: `BUILD SUCCESSFUL`. Do not run device/UI tests.
 - [ ] **Step 7: Commit** as `fix: show real targeted ad scan status`.
