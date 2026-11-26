@@ -140,8 +140,14 @@ class VozScanController(
             return emptyResult(episode.id)
         }
         val identity = reader.audioIdentity(path)
-        val completed = store.load(episode.id).filter { window ->
+        val cachedWindows = store.load(episode.id).filter { window ->
             window.modelVersion == MODEL_VERSION && window.audioIdentity == identity
+        }
+        val completed = cachedWindows.filter { cached ->
+            windows.any { window -> cached.startMs <= window.startMs && cached.endMs >= window.endMs }
+        }
+        val completedWindowCount = windows.count { window ->
+            completed.any { it.startMs <= window.startMs && it.endMs >= window.endMs }
         }
         val todo = windows.filterNot { window ->
             completed.any { it.startMs <= window.startMs && it.endMs >= window.endMs }
@@ -154,13 +160,15 @@ class VozScanController(
                 Log.e(TAG, "Voz cache window ${window.startMs} is unreadable", error)
                 emptyList()
             }
+        }.filter { word ->
+            windows.any { window -> word.startMs < window.endMs && word.endMs > window.startMs }
         }.toMutableList()
 
         var latest = emptyResult(episode.id)
         var latestProgress = ScanProgress(
             episodeId = episode.id,
             phase = ScanPhase.PREPARING,
-            completed = completed.size,
+            completed = completedWindowCount,
             total = windows.size,
             wordCount = allWords.size,
             cueCount = 0
@@ -186,8 +194,9 @@ class VozScanController(
         }
 
         // Cached words are replayed immediately while audio/model setup continues.
-        publish(completed.size, ScanPhase.PREPARING)
+        publish(completedWindowCount, ScanPhase.PREPARING)
 
+        var failedWindows = 0
         if (todo.isNotEmpty()) {
             try {
                 engineFactory(context).use { engine ->
@@ -200,13 +209,16 @@ class VozScanController(
                         engine.download()
                     }
 
-                    publish(completed.size, ScanPhase.SCANNING)
+                    publish(completedWindowCount, ScanPhase.SCANNING)
                     todo.forEachIndexed { index, window ->
                         currentCoroutineContext().ensureActive()
                         val newWords = try {
                             val samples = reader.readWindow(path, window.startMs, window.durationMs)
-                            if (samples.isEmpty()) emptyList()
-                            else {
+                            if (samples.isEmpty()) {
+                                failedWindows++
+                                Log.w(TAG, "Voz window ${window.startMs} decoded no audio samples")
+                                emptyList()
+                            } else {
                                 val transcription = engine.transcribe(samples, SAMPLE_RATE)
                                 val offsetSeconds = window.startMs / 1_000.0
                                 transcription.words.map { word ->
@@ -219,6 +231,7 @@ class VozScanController(
                             }
                         } catch (error: Exception) {
                             if (error is CancellationException) throw error
+                            failedWindows++
                             Log.e(TAG, "Voz window ${window.startMs} failed", error)
                             emptyList()
                         }
@@ -242,7 +255,7 @@ class VozScanController(
                                 Log.e(TAG, "Voz cache save failed for ${window.startMs}", error)
                             }
                         }
-                        publish(completed.size + index + 1, ScanPhase.SCANNING)
+                        publish(completedWindowCount + index + 1, ScanPhase.SCANNING)
                     }
                 }
             } catch (error: Exception) {
@@ -257,7 +270,16 @@ class VozScanController(
                 return latest
             }
         }
-        onProgress(latestProgress.copy(phase = ScanPhase.COMPLETE, message = "Targeted audio scan complete"))
+        currentCoroutineContext().ensureActive()
+        latestProgress = if (failedWindows > 0) {
+            latestProgress.copy(
+                phase = ScanPhase.FAILED,
+                message = "Some selected audio windows could not be scanned"
+            )
+        } else {
+            latestProgress.copy(phase = ScanPhase.COMPLETE, message = "Targeted audio scan complete")
+        }
+        onProgress(latestProgress)
         return latest
     }
 

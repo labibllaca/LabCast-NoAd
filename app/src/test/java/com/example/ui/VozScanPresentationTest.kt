@@ -23,4 +23,10 @@ class VozScanPresentationTest {
         assertNull(scanProgressForEpisode(progress, "episode-b"))
         assertNull(scanProgressForEpisode(null, "episode-a"))
     }
+
+    @Test
+    fun reportsIncompleteScanOutcomeInsteadOfSuccess() {
+        assertEquals("unvollständig", vozScanOutcomeLabel(ScanPhase.FAILED))
+        assertEquals("abgeschlossen", vozScanOutcomeLabel(ScanPhase.COMPLETE))
+    }
 }

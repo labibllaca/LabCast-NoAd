@@ -1555,7 +1555,11 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                     _detectedIntroMusic.value = detectedIntro
 
                     val adCount = combinedAdIntervals.size
-                    val statusLine = "Voz: echte Fenster-Transkription abgeschlossen für '${currentEp.title}' ($adCount Werbesegmente)."
+                    val scanPhase = _vozScanProgress.value
+                        ?.takeIf { it.episodeId == currentEp.id }
+                        ?.phase
+                    val statusLine = "Voz: gezielter Audio-Scan ${vozScanOutcomeLabel(scanPhase)} " +
+                        "für '${currentEp.title}' ($adCount Werbesegmente)."
                     Log.i("PodcastPlayer", statusLine)
                     viewModelScope.launch {
                         repository.addSyncLog("Voz", statusLine)
