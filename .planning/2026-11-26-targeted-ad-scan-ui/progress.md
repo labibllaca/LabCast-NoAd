@@ -67,7 +67,7 @@
 ## Session: 2026-11-28 — Manual ad replay skip
 
 ### Phase 7: Manual Ad Replay Skip
-- **Status:** complete; awaiting the user's branch-integration choice.
+- **Status:** complete; merged locally into `main`.
 - **Actions taken:** Traced how `playEpisode` receives screen-provided episode objects and how manual ranges enter `AutoSkipSelection`. User approved reloading the Room row on playback start and approved the design and implementation plan. Added and observed the stale-snapshot regression fail, reloaded the Room row in playback setup, and passed the focused ViewModel test class. A fresh final `testDebugUnitTest --rerun-tasks --no-build-cache assembleDebug` passed; XML results show 128 tests, 0 failures/errors/skips. Fresh APK built. Final reviewer found no issues; the review did not exercise media-service seeking, matching the approved offline fixture boundary. No device/UI tests or install run.
 - **Files created/modified:** `docs/superpowers/specs/2026-11-28-manual-ad-replay-skip-design.md`; `docs/superpowers/plans/2026-11-28-manual-ad-replay-skip.md`; `app/src/main/java/com/example/ui/PodcastViewModel.kt`; `app/src/test/java/com/example/ui/ManualAdRangeViewModelEditTest.kt`.
 
@@ -75,4 +75,4 @@
 
 - `:app:testDebugUnitTest --rerun-tasks --no-build-cache :app:assembleDebug`: BUILD SUCCESSFUL in 31s; 49 tasks executed; 128 tests across 34 XML reports, zero failures/errors/skips.
 - `git diff --check`: clean. Final review: fresh reviewer reported no Critical, Important, or Minor findings.
-- No merge, push, commit, APK install, or UI/device checks performed.
+- User chose a local merge. `main` fast-forwarded to the feature branch; merged-result verification passed in 41s (128 tests, zero failures/errors/skips; debug APK built). The feature branch ref is retained, nothing was pushed, and no APK install or UI/device checks were run.

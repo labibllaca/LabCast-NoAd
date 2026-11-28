@@ -6,7 +6,7 @@ Connect the transcript sheet to Voz's actual targeted ad-window scan and show tr
 
 ## Next Step
 
-Choose how to integrate the completed feature branch; preserve the current working changes until directed.
+No further implementation steps; the completed branch is merged locally into `main`.
 
 ## Current Phase
 
