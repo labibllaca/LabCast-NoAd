@@ -1329,7 +1329,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                 repository.updateEpisodeProgress(prev.id, _playbackPositionMs.value, prev.isCompleted)
             }
 
-            var currentEp = episode
+            var currentEp = repository.getEpisodeById(episode.id) ?: episode
             val playedAt = System.currentTimeMillis()
             repository.updateLastPlayedAt(currentEp.id, playedAt)
             currentEp = currentEp.copy(lastPlayedAt = playedAt)

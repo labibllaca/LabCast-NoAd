@@ -8,6 +8,7 @@ import com.example.data.ManualAdRangeCodec
 import com.example.data.PodcastDatabase
 import com.example.data.resetPodcastDatabaseSingleton
 import com.example.player.AdSkipInterval
+import com.example.player.ManualAdSkipSelection
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -130,6 +131,33 @@ class ManualAdRangeViewModelEditTest {
             listOf(ManualAdRange(30_000L, 40_000L)),
             ManualAdRangeCodec.decode(dao.getEpisodeById(second.id)!!.manualAdRanges)
         )
+    }
+
+    @Test
+    fun playEpisodeUsesRoomSavedManualRangeWhenPassedSnapshotIsStale() = runTest {
+        val range = ManualAdRange(10_000L, 25_000L)
+        val saved = insertEpisode("episode-stale-playback", range)
+        dao.updatePlaybackProgress(saved.id, 15_000L, false)
+        val stale = saved.copy(manualAdRanges = "", playbackPositionMs = 15_000L)
+
+        viewModel.setOfflineMode(true)
+        viewModel.playEpisode(stale)
+        awaitCondition {
+            viewModel.currentPlayingEpisode.value?.manualAdRanges == saved.manualAdRanges &&
+                viewModel.playbackPositionMs.value == 15_000L
+        }
+
+        assertEquals(saved.manualAdRanges, viewModel.currentPlayingEpisode.value?.manualAdRanges)
+
+        val current = viewModel.currentPlayingEpisode.value!!
+        val activeManualRange = ManualAdSkipSelection.activeAt(
+            current.id,
+            ManualAdRangeCodec.decode(current.manualAdRanges),
+            current.durationSeconds * 1000L,
+            positionMs = 15_000L
+        )
+        assertEquals(10_000L, activeManualRange?.startMs)
+        assertEquals(25_000L, activeManualRange?.endMs)
     }
 
     private suspend fun insertEpisode(id: String, range: ManualAdRange): EpisodeEntity {
