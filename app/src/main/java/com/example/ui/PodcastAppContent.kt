@@ -71,6 +71,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.draw.blur
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.verticalScroll
@@ -3521,6 +3522,14 @@ fun FullPlayerScreen(
 
     val sleepTimerRemainingSec by viewModel.sleepTimerRemainingSeconds.collectAsStateWithLifecycle()
     val sleepTimerDurationMin by viewModel.sleepTimerDurationMinutes.collectAsStateWithLifecycle()
+    val playerStatusMessage by viewModel.playerStatusMessage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(playerStatusMessage) {
+        if (playerStatusMessage != null) {
+            kotlinx.coroutines.delay(2_500L)
+            viewModel.clearPlayerStatusMessage()
+        }
+    }
 
     if (episode == null) return
 
@@ -3532,19 +3541,42 @@ fun FullPlayerScreen(
         LocalConfiguration.current.screenHeightDp.dp
     )
     val playerArtwork: @Composable () -> Unit = {
-        // Big Center Artwork (Swipe down on image minimizes player view)
+        val density = LocalDensity.current
+        val swipeThresholdPx = with(density) { 72.dp.toPx() }
+        val collapseThresholdPx = with(density) { 20.dp.toPx() }
+        // Big Center Artwork (swipe down minimizes, horizontal swipe switches episodes)
         Box(
             modifier = Modifier
                 .size(artworkSize)
                 .clip(RoundedCornerShape(24.dp))
                 .background(colors.cardBackground)
                 .border(1.dp, if (isAdActive) AdGold else colors.itemBorder, RoundedCornerShape(24.dp))
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures { _, dragAmount ->
-                        if (dragAmount > 20f) {
-                            onCollapse()
+                .pointerInput(swipeThresholdPx, collapseThresholdPx) {
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    detectDragGestures(
+                        onDragStart = {
+                            totalDx = 0f
+                            totalDy = 0f
+                        },
+                        onDragEnd = {
+                            when (episodeSwipeAction(totalDx, totalDy, swipeThresholdPx, collapseThresholdPx)) {
+                                EpisodeSwipeAction.NEXT -> viewModel.playNextEpisode()
+                                EpisodeSwipeAction.PREVIOUS -> viewModel.playPreviousEpisode()
+                                EpisodeSwipeAction.COLLAPSE -> onCollapse()
+                                EpisodeSwipeAction.NONE -> Unit
+                            }
+                        },
+                        onDragCancel = {
+                            totalDx = 0f
+                            totalDy = 0f
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDx += dragAmount.x
+                            totalDy += dragAmount.y
                         }
-                    }
+                    )
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -4300,6 +4332,26 @@ fun FullPlayerScreen(
                 }
             }
 
+            playerStatusMessage?.let { message ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (colors.isDark) CyberGreen.copy(alpha = 0.14f) else LightPrimary.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("player_status_banner")
+                ) {
+                    Text(
+                        text = message,
+                        color = colors.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
             // Player Media Controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -4388,6 +4440,31 @@ fun FullPlayerScreen(
                         tint = colors.textPrimary,
                         modifier = Modifier.size(24.dp)
                     )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { viewModel.playPreviousEpisode() },
+                    border = BorderStroke(1.dp, colors.itemBorder),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("player_prev_episode")
+                ) {
+                    Text("‹ Folge", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    onClick = { viewModel.playNextEpisode() },
+                    border = BorderStroke(1.dp, colors.itemBorder),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("player_next_episode")
+                ) {
+                    Text("Folge ›", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 
