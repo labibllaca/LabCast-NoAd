@@ -255,9 +255,13 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         _isManualAdRangeSaving.value = true
         viewModelScope.launch {
             try {
-                repository.addManualAdRange(episode.id, range)
-                syncManualAdRanges(episode.id, durationMs)
-                _sponsorSkipEvent.value = "Manual ad range saved for ${episode.title}."
+                val saved = repository.addManualAdRange(episode.id, range)
+                if (saved) {
+                    syncManualAdRanges(episode.id, durationMs)
+                    _sponsorSkipEvent.value = "Manual ad range saved for ${episode.title}."
+                } else {
+                    _sponsorSkipEvent.value = "Ad range was not saved: invalid or already marked."
+                }
             } catch (error: Exception) {
                 _sponsorSkipEvent.value = "Could not save manual ad range: ${error.message.orEmpty()}"
             } finally {
