@@ -212,6 +212,13 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     private val _sponsorSkipEvent = MutableStateFlow<String?>(null)
     val sponsorSkipEvent: StateFlow<String?> = _sponsorSkipEvent.asStateFlow()
 
+    private val _playerStatusMessage = MutableStateFlow<String?>(null)
+    val playerStatusMessage: StateFlow<String?> = _playerStatusMessage.asStateFlow()
+
+    fun clearPlayerStatusMessage() {
+        _playerStatusMessage.value = null
+    }
+
     fun clearSponsorSkipEvent() {
         _sponsorSkipEvent.value = null
     }
@@ -267,6 +274,39 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
             } finally {
                 _isManualAdRangeSaving.value = false
                 _pendingManualAdStartMs.value = null
+            }
+        }
+    }
+
+    fun addManualAdRangeFromTimestamps(episodeId: String, startMs: Long, endMs: Long) {
+        val episode = _currentPlayingEpisode.value ?: return
+        if (_isManualAdRangeSaving.value) return
+        if (episode.id != episodeId) {
+            _playerStatusMessage.value = "Bereich nicht gespeichert: falsche Folge."
+            return
+        }
+        if (endMs <= startMs) {
+            _playerStatusMessage.value = "Bereich nicht gespeichert: Ende liegt vor dem Start."
+            return
+        }
+
+        _isManualAdRangeSaving.value = true
+        viewModelScope.launch {
+            try {
+                val saved = repository.addManualAdRange(episode.id, ManualAdRange(startMs, endMs))
+                if (saved) {
+                    syncManualAdRanges(episode.id, episode.durationSeconds.coerceAtLeast(0L) * 1000L)
+                    _playerStatusMessage.value =
+                        "Werbung markiert: ${formatDuration(startMs / 1000)}–${formatDuration(endMs / 1000)}"
+                } else {
+                    _playerStatusMessage.value =
+                        "Bereich nicht gespeichert: ungültig oder bereits markiert."
+                }
+            } catch (error: Exception) {
+                _playerStatusMessage.value =
+                    "Bereich konnte nicht gespeichert werden: ${error.message.orEmpty()}"
+            } finally {
+                _isManualAdRangeSaving.value = false
             }
         }
     }

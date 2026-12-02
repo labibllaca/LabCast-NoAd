@@ -160,6 +160,80 @@ class ManualAdRangeViewModelEditTest {
         assertEquals(25_000L, activeManualRange?.endMs)
     }
 
+    @Test
+    fun textSelectionPersistsManualRangeAndRebuildsInterval() = runTest {
+        val episode = insertEpisode("episode-text-1", ManualAdRange(90_000L, 95_000L))
+        setCurrentEpisode(episode)
+
+        viewModel.addManualAdRangeFromTimestamps(episode.id, 10_000L, 25_000L)
+        dispatcher.scheduler.advanceUntilIdle()
+        awaitCondition {
+            viewModel.currentPlayingEpisode.value?.manualAdRanges?.contains("10000-25000") == true
+        }
+
+        assertEquals(
+            listOf(ManualAdRange(90_000L, 95_000L), ManualAdRange(10_000L, 25_000L)),
+            ManualAdRangeCodec.decode(dao.getEpisodeById(episode.id)!!.manualAdRanges)
+        )
+        val interval = viewModel.detectedTranscriptAds.value.single {
+            it.id == "manual_${episode.id}_10000_25000"
+        }
+        assertEquals(25_000L, interval.endMs)
+        assertEquals("Werbung markiert: 00:10–00:25", viewModel.playerStatusMessage.value)
+    }
+
+    @Test
+    fun textSelectionForOtherEpisodeWritesNothing() = runTest {
+        val first = insertEpisode("episode-text-2", ManualAdRange(90_000L, 95_000L))
+        val second = insertEpisode("episode-text-3", ManualAdRange(90_000L, 95_000L))
+        setCurrentEpisode(first)
+
+        viewModel.addManualAdRangeFromTimestamps(second.id, 10_000L, 25_000L)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(
+            listOf(ManualAdRange(90_000L, 95_000L)),
+            ManualAdRangeCodec.decode(dao.getEpisodeById(second.id)!!.manualAdRanges)
+        )
+        assertEquals("Bereich nicht gespeichert: falsche Folge.", viewModel.playerStatusMessage.value)
+    }
+
+    @Test
+    fun invertedTextSelectionWritesNothing() = runTest {
+        val episode = insertEpisode("episode-text-4", ManualAdRange(90_000L, 95_000L))
+        setCurrentEpisode(episode)
+
+        viewModel.addManualAdRangeFromTimestamps(episode.id, 25_000L, 10_000L)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(
+            listOf(ManualAdRange(90_000L, 95_000L)),
+            ManualAdRangeCodec.decode(dao.getEpisodeById(episode.id)!!.manualAdRanges)
+        )
+        assertEquals(
+            "Bereich nicht gespeichert: Ende liegt vor dem Start.",
+            viewModel.playerStatusMessage.value
+        )
+    }
+
+    @Test
+    fun duplicateTextSelectionReportsFailure() = runTest {
+        val episode = insertEpisode("episode-text-5", ManualAdRange(90_000L, 95_000L))
+        setCurrentEpisode(episode)
+
+        viewModel.addManualAdRangeFromTimestamps(episode.id, 10_000L, 25_000L)
+        awaitCondition { viewModel.playerStatusMessage.value != null }
+        viewModel.clearPlayerStatusMessage()
+
+        viewModel.addManualAdRangeFromTimestamps(episode.id, 10_000L, 25_000L)
+        awaitCondition { viewModel.playerStatusMessage.value != null }
+
+        assertEquals(
+            "Bereich nicht gespeichert: ungültig oder bereits markiert.",
+            viewModel.playerStatusMessage.value
+        )
+    }
+
     private suspend fun insertEpisode(id: String, range: ManualAdRange): EpisodeEntity {
         val episode = EpisodeEntity(
             id = id,
