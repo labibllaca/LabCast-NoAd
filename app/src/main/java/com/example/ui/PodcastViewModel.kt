@@ -1296,19 +1296,6 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
 
     private var metadataRefreshJob: kotlinx.coroutines.Job? = null
 
-    private fun vozIntervals(skips: List<SkipRange>): List<AdSkipInterval> = skips.map { skip ->
-        AdSkipInterval(
-            id = skip.id,
-            startMs = skip.startMs,
-            endMs = skip.endMs,
-            triggerWord = "Voz: ${skip.label}",
-            resumeWord = if (skip.isAutoSkipEligible) "Hauptteil" else "—",
-            confidence = skip.confidence,
-            source = "Desert Ant Voz STT",
-            isAutoSkipEligible = skip.isAutoSkipEligible
-        )
-    }
-
     // Media Player control
     fun playEpisodeById(episodeId: String, openPlayer: Boolean = true) {
         viewModelScope.launch {
@@ -1482,12 +1469,6 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                 val detectedIntro = keywordSpotter.detectIntroMusic(currentEp.podcastTitle, currentEp.transcript, currentEp.chapters)
                     ?: audioWaveDetector.detectMusicIntroAcoustics(currentEp.podcastTitle, currentEp.id, currentEp.durationSeconds)
 
-                val manualAdIntervals = ManualAdSkipSelection.intervals(
-                    currentEp.id,
-                    ManualAdRangeCodec.decode(currentEp.manualAdRanges),
-                    currentEp.durationSeconds.coerceAtLeast(0L) * 1000L
-                )
-
                 // 3b. Real on-device Voz scanning of a few predicted windows. Playback
                 // never waits for this; results arrive window by window.
                 val siblingEpisodes = repository.getEpisodesForPodcast(currentEp.podcastId).firstOrNull() ?: emptyList()
@@ -1507,9 +1488,11 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                             ScanPhase.NO_AUDIO, ScanPhase.FAILED -> "Voz: nicht verfügbar"
                             ScanPhase.CANCELLED -> "Voz: Scan abgebrochen"
                         }
-                        _detectedTranscriptAds.value = (
-                            manualAdIntervals + transcriptAds + vozIntervals(progress.skipRanges)
-                            ).distinctBy { it.id }
+                        _detectedTranscriptAds.value = combineAdIntervals(
+                            _currentPlayingEpisode.value?.takeIf { it.id == currentEp.id } ?: currentEp,
+                            transcriptAds,
+                            progress.skipRanges
+                        )
                         Log.i(
                             "PodcastPlayer",
                             "Voz ${progress.phase}: Fenster ${progress.completed}/${progress.total}: " +
@@ -1548,9 +1531,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
 
-                val combinedAdIntervals = (
-                    manualAdIntervals + transcriptAds + vozIntervals(vozResult.skipRanges)
-                    ).distinctBy { it.id }
+                val combinedAdIntervals = combineAdIntervals(currentEp, transcriptAds, vozResult.skipRanges)
 
                 withContext(Dispatchers.Main) {
                     _waveformAmplitudes.value = waveform
