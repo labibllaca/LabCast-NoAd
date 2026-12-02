@@ -1380,8 +1380,8 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         }
 
         viewModelScope.launch {
-            pendingEpisodeSwitchId = null
-            // Save state of previous playing episode if it exists
+            try {
+                // Save state of previous playing episode if it exists
             val prev = _currentPlayingEpisode.value
             if (prev?.id != episode.id) {
                 chapterSponsorSkipGuard.reset()
@@ -1481,6 +1481,11 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
 
             // UPDATE METADATA AFTERWARDS (Description, Chapters, Transcript, Acoustic DAI Waveform)
             refreshMetadataAfterwards(currentEp)
+            } finally {
+                if (pendingEpisodeSwitchId == episode.id) {
+                    pendingEpisodeSwitchId = null
+                }
+            }
         }
     }
 
