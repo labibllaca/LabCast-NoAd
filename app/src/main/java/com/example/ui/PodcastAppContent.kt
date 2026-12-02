@@ -4491,6 +4491,7 @@ fun FullPlayerScreen(
                 playbackPositionMs = playbackPositionMs,
                 episodeTitle = episode!!.title,
                 episodeId = episode!!.id,
+                manualAdRanges = ManualAdRangeCodec.decode(episode!!.manualAdRanges),
                 viewModel = viewModel,
                 onSegmentSelected = { startMs ->
                     viewModel.seekTo(startMs)
@@ -4687,6 +4688,7 @@ fun TranscriptBottomSheet(
     playbackPositionMs: Long,
     episodeTitle: String,
     episodeId: String,
+    manualAdRanges: List<com.example.data.ManualAdRange> = emptyList(),
     viewModel: PodcastViewModel,
     onSegmentSelected: (Long) -> Unit,
     onDismiss: () -> Unit
@@ -4697,11 +4699,13 @@ fun TranscriptBottomSheet(
 
     var searchQuery by remember { mutableStateOf("") }
     var filterSponsorsOnly by remember { mutableStateOf(false) }
+    var showFullscreenScanText by remember(episodeId) { mutableStateOf(false) }
 
     val latestVozScanProgress by viewModel.vozScanProgress.collectAsStateWithLifecycle()
     val scanProgress = scanProgressForEpisode(latestVozScanProgress, episodeId)
     val isTranscriptRefreshing by viewModel.isTranscriptRefreshing.collectAsStateWithLifecycle()
     val suggestedAdChunks by viewModel.suggestedAdChunks.collectAsStateWithLifecycle()
+    val playerStatusMessage by viewModel.playerStatusMessage.collectAsStateWithLifecycle()
 
     val filteredSegments = remember(transcriptSegments, searchQuery, filterSponsorsOnly) {
         transcriptSegments.filter { seg ->
@@ -4726,9 +4730,15 @@ fun TranscriptBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .wrapContentHeight()
+                .then(
+                    if (LocalIsLandscape.current) {
+                        Modifier.heightIn(max = LandscapeLayout.sheetMaxHeight(LocalConfiguration.current.screenHeightDp.dp))
+                    } else {
+                        Modifier.fillMaxHeight(0.92f)
+                    }
+                )
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 36.dp)
+                .padding(bottom = 16.dp)
         ) {
             // Header
             Row(
@@ -4909,31 +4919,31 @@ fun TranscriptBottomSheet(
                         )
                     }
 
-                    if (scanProgress != null && scanProgress.text.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "Partial text from selected audio windows (not a full transcript)",
+                            text = if (scanProgress?.text?.isNotBlank() == true) {
+                                "Teiltext aus ausgewählten Ad-Fenstern"
+                            } else {
+                                "Prüft ausgewählte Ad-Fenster während der Wiedergabe."
+                            },
                             color = colors.textMuted,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold
+                            lineHeight = 14.sp,
+                            modifier = Modifier.weight(1f)
                         )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = scanProgress.text,
-                            color = colors.textPrimary,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    } else if (scanProgress == null) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Checks selected ad windows during playback analysis; it does not create a full episode transcript.",
-                            color = colors.textMuted,
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp
-                        )
+                        if (scanProgress != null && (scanProgress.text.isNotBlank() || scanProgress.sentences.isNotEmpty())) {
+                            TextButton(
+                                onClick = { showFullscreenScanText = true },
+                                modifier = Modifier.testTag("scan_full_text_button")
+                            ) {
+                                Text("Volltext", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = primaryAccent)
+                            }
+                        }
                     }
                 }
             }
@@ -4941,80 +4951,35 @@ fun TranscriptBottomSheet(
             Spacer(modifier = Modifier.height(12.dp))
 
             if (transcriptSegments.isEmpty()) {
-                // Clean empty state when episode has no transcript/script
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = if (colors.isDark) DarkCharcoal else LightCard),
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, colors.itemBorder, RoundedCornerShape(16.dp))
-                        .testTag("empty_transcript_card"),
-                    shape = RoundedCornerShape(16.dp)
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .background(if (colors.isDark) ObsidianBlack else LightCanvas, CircleShape)
-                                .border(1.dp, colors.itemBorder, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Default.Subtitles,
-                                contentDescription = null,
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "Kein Transkript vorhanden",
-                            color = colors.textPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Für diese Episode ist kein Skript oder Untertitel im Podcast-Feed hinterlegt.",
-                            color = colors.textMuted,
-                            fontSize = 12.sp,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            lineHeight = 17.sp
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Button(
-                            onClick = { viewModel.refreshCurrentEpisodeTranscript() },
-                            enabled = !isTranscriptRefreshing,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = primaryAccent,
-                                contentColor = if (colors.isDark) ObsidianBlack else Color.White
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("btn_sync_transcript_empty")
-                        ) {
-                            if (isTranscriptRefreshing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    color = if (colors.isDark) ObsidianBlack else Color.White,
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Wird geladen...", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            } else {
-                                Icon(
-                                    Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Transkript aktualisieren", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
+                    Icon(
+                        Icons.Default.Subtitles,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Kein Transkript vorhanden",
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Für diese Episode ist kein Skript oder Untertitel im Podcast-Feed hinterlegt.",
+                        color = colors.textMuted,
+                        fontSize = 12.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    )
                 }
             } else {
                 if (suggestedAdChunks.isNotEmpty()) {
@@ -5078,7 +5043,6 @@ fun TranscriptBottomSheet(
                     }
                 }
 
-                // Search & Ad Filter Bar
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -5143,46 +5107,33 @@ fun TranscriptBottomSheet(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 if (filteredSegments.isEmpty()) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = if (colors.isDark) DarkCharcoal else LightCard),
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, colors.itemBorder, RoundedCornerShape(16.dp)),
-                        shape = RoundedCornerShape(16.dp)
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                Icons.Default.SearchOff,
-                                contentDescription = null,
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(36.dp)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Keine passenden Zeilen gefunden",
-                                color = colors.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Überprüfe deine Suchbegriffe oder deaktiviere den Werbungsfilter.",
-                                color = colors.textMuted,
-                                fontSize = 12.sp,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
-                        }
+                        Icon(
+                            Icons.Default.SearchOff,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Keine passenden Zeilen gefunden",
+                            color = colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 } else {
                     val currentSec = playbackPositionMs / 1000
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
+                            .weight(1f)
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                     ) {
@@ -5203,11 +5154,7 @@ fun TranscriptBottomSheet(
                                             else -> if (colors.isDark) DarkCharcoal else LightCard
                                         }
                                     )
-                                    .height(
-                                        (64 + (
-                                            (segment.text.length / 60 + 1).coerceIn(1, 6) * 17
-                                            )).dp
-                                    )
+                                    .heightIn(min = 64.dp)
                                     .border(
                                         width = if (isCurrentLine || segment.isSponsor || suggestion != null) 2.dp else 1.5.dp,
                                         color = when {
@@ -5380,7 +5327,70 @@ fun TranscriptBottomSheet(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("refresh_transcript_footer"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Subtitles,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Skript aus RSS-Feed",
+                    color = colors.textMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { viewModel.refreshCurrentEpisodeTranscript() },
+                    enabled = !isTranscriptRefreshing,
+                    modifier = Modifier.testTag("btn_sync_transcript_empty")
+                ) {
+                    if (isTranscriptRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            color = primaryAccent,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Lädt...", fontSize = 11.sp, color = primaryAccent)
+                    } else {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = null,
+                            tint = primaryAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Transkript aktualisieren", fontSize = 11.sp, color = primaryAccent)
+                    }
+                }
+            }
         }
+    }
+
+    if (showFullscreenScanText) {
+        ScanTextFullscreenDialog(
+            episodeId = episodeId,
+            episodeTitle = episodeTitle,
+            durationMs = viewModel.currentPlayingEpisode.collectAsStateWithLifecycle().value
+                ?.durationSeconds?.times(1_000L) ?: 0L,
+            scanProgress = scanProgress,
+            transcriptSegments = transcriptSegments,
+            manualRangeCount = manualAdRanges.size,
+            statusMessage = playerStatusMessage,
+            onClearStatus = { viewModel.clearPlayerStatusMessage() },
+            onMarkAd = { start, end -> viewModel.addManualAdRangeFromTimestamps(episodeId, start, end) },
+            onDismiss = { showFullscreenScanText = false }
+        )
     }
 }
 
