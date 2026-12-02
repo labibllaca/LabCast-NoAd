@@ -76,3 +76,10 @@
 - `:app:testDebugUnitTest --rerun-tasks --no-build-cache :app:assembleDebug`: BUILD SUCCESSFUL in 31s; 49 tasks executed; 128 tests across 34 XML reports, zero failures/errors/skips.
 - `git diff --check`: clean. Final review: fresh reviewer reported no Critical, Important, or Minor findings.
 - User chose a local merge. `main` fast-forwarded to the feature branch; merged-result verification passed in 41s (128 tests, zero failures/errors/skips; debug APK built). The feature branch ref is retained, nothing was pushed, and no APK install or UI/device checks were run.
+
+## Session: 2026-11-28 — USB install update
+
+### Phase 8: USB Install Update
+- **Status:** complete; installed on the user-confirmed Pixel 9 and Samsung S21.
+- **Actions taken:** Confirmed package identity `com.aistudio.labcast.podcast`. Bumped the installable version to 38 / 1.6.3, ran a fresh full JVM suite and debug build (128 tests, 0 failures/errors/skips), and verified APK badging. ADB initially showed no device; after reconnect, the user confirmed Pixel 9 serial `51140DLAQ003NW` as the target. `adb install -r` returned `Success` and package version 38 / 1.6.3 was confirmed. Later, the Samsung S21 (`SM_G998B`, serial `R5CR91R5MXY`) was also connected; installation returned `Success` and `dumpsys package` confirmed versionCode 38 / versionName 1.6.3.
+- **Files created/modified:** `app/build.gradle.kts`; `.planning/2026-11-26-targeted-ad-scan-ui/task_plan.md`; `.planning/2026-11-26-targeted-ad-scan-ui/progress.md`.

@@ -6,11 +6,11 @@ Connect the transcript sheet to Voz's actual targeted ad-window scan and show tr
 
 ## Next Step
 
-No further implementation steps; the completed branch is merged locally into `main`.
+No further steps; version 1.6.3 is installed and verified on the USB-connected Pixel 9 and Samsung S21.
 
 ## Current Phase
 
-Phase 7: Manual Ad Replay Skip
+Phase 8: USB Install Update
 
 ## Phases
 
@@ -56,6 +56,13 @@ Phase 7: Manual Ad Replay Skip
 - [x] Complete final code review
 - **Status:** complete
 
+### Phase 8: USB Install Update
+- [x] Bump versionCode/versionName for the installable update
+- [x] Run a fresh full JVM unit suite and build the debug APK
+- [x] Verify APK identity/version and install using the explicit USB serial
+- [x] Verify the installed package version on the device
+- **Status:** complete
+
 ## Decisions Made
 
 | Decision | Rationale |
@@ -67,6 +74,7 @@ Phase 7: Manual Ad Replay Skip
 | Work on `fix/targeted-ad-scan-ui` in the current checkout | User previously preferred an in-place feature branch; avoid a separate worktree. |
 | Use Homebrew OpenJDK 21 for Gradle commands in this session | Environment `JAVA_HOME` points to missing OpenJDK 17; project baseline passes with JDK 21. |
 | Reload the Room episode before playback setup so manual ranges from stale screen objects are not lost | All playback entry points converge on the existing switch-gated interval path without duplicating skip logic. |
+| Install the update on the connected Pixel 9 after explicit target confirmation | ADB exposed Pixel 9 serial `51140DLAQ003NW`, not the previously recorded Samsung device; user selected the Pixel 9. |
 
 ## Errors Encountered
 
@@ -75,3 +83,4 @@ Phase 7: Manual Ad Replay Skip
 | `JAVA_HOME` pointed at missing OpenJDK 17 | 1 | Use installed OpenJDK 21 through command-local `JAVA_HOME`/`PATH`. |
 | Playback Robolectric test worker hung when starting the media service and metadata scan | 1 | Follow the approved offline-mode fixture so the test exercises Room recovery and range selection without the service/scan side effects. |
 | Test-count helper had a Python quoting `SyntaxError` | 1 | Re-run with simpler `python3 -c` quoting; confirmed 128 tests and zero failures/errors/skips. |
+| No USB device was initially visible to ADB/macOS | 1 | After reconnect, ADB exposed Pixel 9 serial `51140DLAQ003NW`; user confirmed it as the install target. |
