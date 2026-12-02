@@ -430,6 +430,37 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         _upNextQueue.value = _upNextQueue.value.filter { it.id != episodeId }
     }
 
+    private var pendingEpisodeSwitchId: String? = null
+
+    fun playNextEpisode() {
+        if (pendingEpisodeSwitchId != null) return
+        val current = _currentPlayingEpisode.value ?: return
+        val target = nextEpisodeTarget(current, episodes.value, _upNextQueue.value)
+        if (target == null) {
+            _playerStatusMessage.value = "Keine weitere Folge gefunden."
+            return
+        }
+        if (_upNextQueue.value.any { it.id == target.id }) {
+            _upNextQueue.value = _upNextQueue.value.filterNot { it.id == target.id }
+        }
+        pendingEpisodeSwitchId = target.id
+        _playerStatusMessage.value = "Nächste Folge: ${target.title}"
+        playEpisode(target, openPlayer = true)
+    }
+
+    fun playPreviousEpisode() {
+        if (pendingEpisodeSwitchId != null) return
+        val current = _currentPlayingEpisode.value ?: return
+        val target = previousEpisodeTarget(current, episodes.value)
+        if (target == null) {
+            _playerStatusMessage.value = "Keine vorherige Folge gefunden."
+            return
+        }
+        pendingEpisodeSwitchId = target.id
+        _playerStatusMessage.value = "Vorherige Folge: ${target.title}"
+        playEpisode(target, openPlayer = true)
+    }
+
     // Transcript refresh state
     private val _isTranscriptRefreshing = MutableStateFlow(false)
     val isTranscriptRefreshing: StateFlow<Boolean> = _isTranscriptRefreshing.asStateFlow()
@@ -1349,6 +1380,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         }
 
         viewModelScope.launch {
+            pendingEpisodeSwitchId = null
             // Save state of previous playing episode if it exists
             val prev = _currentPlayingEpisode.value
             if (prev?.id != episode.id) {
