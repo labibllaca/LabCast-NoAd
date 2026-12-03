@@ -5,48 +5,18 @@ data class ScanWindow(val startMs: Long, val endMs: Long) {
     val durationMs: Long get() = endMs - startMs
 }
 
-/** Picks the small set of windows worth listening to, never the whole episode. */
+/**
+ * Splits the whole episode into overlapping windows. The scan used to stop
+ * after the first twelve windows (about ten minutes), which left the rest of
+ * the episode untranscribed; every window of the episode is planned now.
+ */
 object VozScanPlanner {
     const val WINDOW_MS: Long = 60_000L
     const val OVERLAP_MS: Long = 3_000L
-    const val OPENING_MS: Long = 180_000L
-    const val POST_ROLL_MS: Long = 120_000L
-    const val PAD_BEFORE_MS: Long = 30_000L
-    const val PAD_AFTER_MS: Long = 60_000L
-    const val MAX_WINDOWS: Int = 12
 
-    fun plan(durationMs: Long, candidates: List<LongRange>): List<ScanWindow> {
+    fun plan(durationMs: Long): List<ScanWindow> {
         if (durationMs <= 0L) return emptyList()
-
-        val opening = 0L..minOf(OPENING_MS, durationMs)
-        val padded: List<LongRange> = candidates.map { range ->
-            maxOf(0L, range.first - PAD_BEFORE_MS)..minOf(durationMs, range.last + PAD_AFTER_MS)
-        }.filter { it.first < it.last }
-        val postRoll: LongRange = maxOf(0L, durationMs - POST_ROLL_MS)..durationMs
-
-        val ranges: List<LongRange> = listOf<LongRange>(opening) + padded + listOf<LongRange>(postRoll)
-        val windows = mergeRanges(ranges)
-            .flatMap { split(it) }
-            .sortedBy { it.startMs }
-
-        var kept = windows.take(MAX_WINDOWS)
-        while (kept.size > 1 && kept.sumOf { it.durationMs } > durationMs * 0.2) {
-            kept = kept.dropLast(1)
-        }
-        return kept
-    }
-
-    private fun mergeRanges(ranges: List<LongRange>): List<LongRange> {
-        val merged = mutableListOf<LongRange>()
-        ranges.sortedBy { it.first }.forEach { range ->
-            val last = merged.lastOrNull()
-            if (last == null || range.first > last.last) {
-                merged.add(range)
-            } else {
-                merged[merged.size - 1] = last.first..maxOf(last.last, range.last)
-            }
-        }
-        return merged
+        return split(0L..durationMs)
     }
 
     private fun split(range: LongRange): List<ScanWindow> {

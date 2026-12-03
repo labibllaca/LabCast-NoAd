@@ -7,8 +7,15 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.AsrWindowEntity
 import com.example.data.AsrWindowStore
 import com.example.data.EpisodeEntity
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,19 +37,25 @@ class VozScanControllerTest {
         downloadLocalPath = "/tmp/e1.mp3"
     )
 
-    private class FakeEngine(var downloaded: Boolean = true) : VozEngine {
+    private class FakeEngine(
+        var downloaded: Boolean = true,
+        var failDownload: Boolean = false
+    ) : VozEngine {
         val calls = mutableListOf<FloatArray>()
         var downloadCalls = 0
+        var beforeTranscribe: suspend () -> Unit = {}
 
         override fun isDownloaded(): Boolean = downloaded
 
         override suspend fun download() {
             downloadCalls++
+            if (failDownload) throw IllegalStateException("model download failed")
             downloaded = true
         }
 
         override suspend fun transcribe(samples: FloatArray, sampleRate: Double): Transcription {
             calls.add(samples)
+            beforeTranscribe()
             return Transcription(
                 "Sponsored by NordVPN and now back to the show",
                 listOf(
@@ -57,12 +70,18 @@ class VozScanControllerTest {
         override fun close() = Unit
     }
 
-    private class FakeReader(var failFirstWindow: Boolean = false) : AudioWindowReader {
+    private class FakeReader(
+        var failFirstWindow: Boolean = false,
+        var failEveryWindow: Boolean = false,
+        var returnEmptyEveryWindow: Boolean = false
+    ) : AudioWindowReader {
         private var calls = 0
 
         override fun readWindow(path: String, startMs: Long, lengthMs: Long): FloatArray {
             calls++
+            if (failEveryWindow) throw IllegalStateException("decode failed")
             if (failFirstWindow && calls == 1) throw IllegalStateException("decode failed")
+            if (returnEmptyEveryWindow) return FloatArray(0)
             return FloatArray(100) { 0.1f }
         }
 
@@ -137,6 +156,53 @@ class VozScanControllerTest {
     }
 
     @Test
+    fun ignoresCachedWindowsOutsideCurrentPlan() = runBlocking {
+        val staleText = "Stale cached sponsor text"
+        val staleWordsJson = "[{\"text\":\"$staleText\",\"startMs\":1000000,\"endMs\":1000900}]"
+        val staleRows = (0 until 8).map { index ->
+            AsrWindowEntity(
+                episodeId = "e1",
+                startMs = 1_000_000L + index * 60_000L,
+                endMs = 1_060_000L + index * 60_000L,
+                wordsJson = if (index == 0) staleWordsJson else "[]",
+                modelVersion = "6.0.0",
+                audioIdentity = "100:200"
+            )
+        }
+        val published = mutableListOf<ScanProgress>()
+
+        controller(FakeEngine(), FakeStore(staleRows)).scan(episode, emptyList()) {
+            published.add(it)
+        }
+
+        assertTrue(published.all { it.completed in 0..it.total })
+        assertTrue(published.none { staleText in it.text })
+    }
+
+    @Test
+    fun clipsCachedWordsToEpisodeDuration() = runBlocking {
+        val insideText = "Inside the episode"
+        val outsideText = "Beyond the episode end"
+        val wideWindow = AsrWindowEntity(
+            episodeId = "e1",
+            startMs = 3_500_000L,
+            endMs = 3_700_000L,
+            wordsJson = "[{\"text\":\"$insideText\",\"startMs\":3560000,\"endMs\":3560900}," +
+                "{\"text\":\"$outsideText\",\"startMs\":3650000,\"endMs\":3650900}]",
+            modelVersion = "6.0.0",
+            audioIdentity = "100:200"
+        )
+        val published = mutableListOf<ScanProgress>()
+
+        controller(FakeEngine(), FakeStore(listOf(wideWindow))).scan(episode, emptyList()) {
+            published.add(it)
+        }
+
+        assertTrue(published.any { insideText in it.text })
+        assertTrue(published.none { outsideText in it.text })
+    }
+
+    @Test
     fun audioIdentityMismatchForcesRescan() = runBlocking {
         val full = FakeEngine()
         controller(full, FakeStore()).scan(episode, emptyList()) {}
@@ -168,6 +234,123 @@ class VozScanControllerTest {
     }
 
     @Test
+    fun reportsPreparingDownloadingScanningAndCompletePhases() = runBlocking {
+        val published = mutableListOf<ScanProgress>()
+
+        controller(FakeEngine(downloaded = false)).scan(episode, emptyList()) { published.add(it) }
+
+        assertTrue(published.all { it.episodeId == "e1" })
+        val phases = published.map { it.phase }
+        assertEquals(ScanPhase.PREPARING, phases.first())
+        val downloadIndex = phases.indexOf(ScanPhase.DOWNLOADING_MODEL)
+        val scanIndex = phases.indexOf(ScanPhase.SCANNING)
+        assertTrue(downloadIndex > 0)
+        assertTrue(scanIndex > downloadIndex)
+        assertEquals(ScanPhase.COMPLETE, phases.last())
+    }
+
+    @Test
+    fun reportsNoWindowsWhenPlannerHasNoCandidates() = runBlocking {
+        val published = mutableListOf<ScanProgress>()
+
+        controller(FakeEngine()).scan(episode.copy(durationSeconds = 0L), emptyList()) {
+            published.add(it)
+        }
+
+        assertEquals(listOf(ScanPhase.PREPARING, ScanPhase.NO_WINDOWS), published.map { it.phase })
+        assertTrue(published.all { it.episodeId == "e1" })
+    }
+
+    @Test
+    fun reportsNoAudioWhenPathIsMissing() = runBlocking {
+        val published = mutableListOf<ScanProgress>()
+        val missingAudioController = VozScanController(
+            context = ApplicationProvider.getApplicationContext<Context>(),
+            store = FakeStore(),
+            engineFactory = { FakeEngine() },
+            reader = FakeReader(),
+            pathResolver = { null }
+        )
+
+        missingAudioController.scan(episode, emptyList()) { published.add(it) }
+
+        assertEquals(ScanPhase.NO_AUDIO, published.last().phase)
+        assertTrue(published.all { it.episodeId == "e1" })
+    }
+
+    @Test
+    fun reportsFailureWhenModelDownloadFails() = runBlocking {
+        val published = mutableListOf<ScanProgress>()
+
+        controller(FakeEngine(downloaded = false, failDownload = true))
+            .scan(episode, emptyList()) { published.add(it) }
+
+        assertTrue(published.any { it.phase == ScanPhase.DOWNLOADING_MODEL })
+        assertEquals(ScanPhase.FAILED, published.last().phase)
+        assertTrue(published.last().message.isNotBlank())
+    }
+
+    @Test
+    fun reportsWindowProgressAndPartialText() = runBlocking {
+        val published = mutableListOf<ScanProgress>()
+
+        controller(FakeEngine()).scan(episode, emptyList()) { published.add(it) }
+
+        val progress = published.first {
+            it.phase == ScanPhase.SCANNING && it.text.contains("Sponsored by NordVPN")
+        }
+        assertTrue(progress.total > 0)
+        assertTrue(progress.completed in 0..progress.total)
+        assertTrue(progress.wordCount > 0)
+        assertTrue(progress.cueCount > 0)
+    }
+
+    @Test
+    fun cancellationDoesNotReportComplete() = runBlocking {
+        val transcribing = CompletableDeferred<Unit>()
+        val engine = FakeEngine().apply {
+            beforeTranscribe = {
+                transcribing.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val published = mutableListOf<ScanProgress>()
+        val scanJob = launch {
+            controller(engine).scan(episode, emptyList()) { published.add(it) }
+        }
+
+        transcribing.await()
+        scanJob.cancelAndJoin()
+
+        assertFalse(published.any { it.phase == ScanPhase.COMPLETE })
+    }
+
+    @Test
+    fun cancellationDuringLastWindowDoesNotReportComplete() = runBlocking {
+        val transcribing = CompletableDeferred<Unit>()
+        val finishTranscribing = CompletableDeferred<Unit>()
+        val engine = FakeEngine().apply {
+            beforeTranscribe = {
+                transcribing.complete(Unit)
+                withContext(NonCancellable) { finishTranscribing.await() }
+            }
+        }
+        val published = mutableListOf<ScanProgress>()
+        val scanJob = launch {
+            controller(engine).scan(episode.copy(durationSeconds = 30L), emptyList()) {
+                published.add(it)
+            }
+        }
+
+        transcribing.await()
+        scanJob.cancel()
+        finishTranscribing.complete(Unit)
+        scanJob.join()
+
+        assertFalse(published.any { it.phase == ScanPhase.COMPLETE })
+    }
+
+    @Test
     fun cachedAsrFileIsReusedInsteadOfDownloading() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dir = java.io.File(context.filesDir, "asr-cache")
@@ -188,15 +371,49 @@ class VozScanControllerTest {
     fun badWindowDoesNotAbortTheScan() = runBlocking {
         val engine = FakeEngine()
         val reader = FakeReader(failFirstWindow = true)
+        val published = mutableListOf<ScanProgress>()
         val result = VozScanController(
             context = ApplicationProvider.getApplicationContext<Context>(),
             store = FakeStore(),
             engineFactory = { engine },
             reader = reader,
             pathResolver = { "/tmp/e1.mp3" }
-        ).scan(episode, emptyList()) {}
+        ).scan(episode, emptyList()) { published.add(it) }
         assertTrue(engine.calls.size > 1)
         assertTrue(result.sentences.isNotEmpty())
+        assertEquals(ScanPhase.FAILED, published.last().phase)
+        assertTrue(published.last().message.isNotBlank())
+    }
+
+    @Test
+    fun reportsFailureWhenEveryWindowCannotBeRead() = runBlocking {
+        val published = mutableListOf<ScanProgress>()
+        val result = VozScanController(
+            context = ApplicationProvider.getApplicationContext<Context>(),
+            store = FakeStore(),
+            engineFactory = { FakeEngine() },
+            reader = FakeReader(failEveryWindow = true),
+            pathResolver = { "/tmp/e1.mp3" }
+        ).scan(episode, emptyList()) { published.add(it) }
+
+        assertTrue(result.sentences.isEmpty())
+        assertEquals(ScanPhase.FAILED, published.last().phase)
+        assertEquals(published.last().total, published.last().completed)
+    }
+
+    @Test
+    fun reportsFailureWhenEveryDecodedWindowIsEmpty() = runBlocking {
+        val published = mutableListOf<ScanProgress>()
+        VozScanController(
+            context = ApplicationProvider.getApplicationContext<Context>(),
+            store = FakeStore(),
+            engineFactory = { FakeEngine() },
+            reader = FakeReader(returnEmptyEveryWindow = true),
+            pathResolver = { "/tmp/e1.mp3" }
+        ).scan(episode.copy(durationSeconds = 30L), emptyList()) { published.add(it) }
+
+        assertEquals(ScanPhase.FAILED, published.last().phase)
+        assertTrue(published.last().message.isNotBlank())
     }
 
     @Test

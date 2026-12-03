@@ -114,6 +114,8 @@ class TranscriptCardLayoutTest {
                     transcriptSegments = segments,
                     playbackPositionMs = 0L,
                     episodeTitle = "Test episode",
+                    episodeId = "test-episode",
+                    manualAdRanges = emptyList(),
                     viewModel = viewModel,
                     onSegmentSelected = {},
                     onDismiss = {}
@@ -125,5 +127,78 @@ class TranscriptCardLayoutTest {
             .fetchSemanticsNode().boundsInRoot.height
         println("DBG real card height=$cardHeight")
         assertTrue("Real transcript card should wrap content, got $cardHeight px", cardHeight < 300f)
+    }
+
+    @Test
+    fun transcriptSheetShowsCompactRefreshFooter() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val viewModel = PodcastViewModel(app)
+        val segments = TranscriptParser.parseTranscript(
+            "00:00 [Host] Welcome back to the show.\n" +
+                "01:15 [Host] Second segment of the episode."
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                TranscriptBottomSheet(
+                    transcriptSegments = segments,
+                    playbackPositionMs = 0L,
+                    episodeTitle = "Test episode",
+                    episodeId = "test-episode",
+                    manualAdRanges = emptyList(),
+                    viewModel = viewModel,
+                    onSegmentSelected = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("refresh_transcript_footer").assertExists()
+    }
+
+    @Test
+    fun scanCardOffersFullTextWhenProgressExists() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val viewModel = PodcastViewModel(app)
+        val progress = com.example.player.ScanProgress(
+            episodeId = "test-episode",
+            phase = com.example.player.ScanPhase.COMPLETE,
+            completed = 1,
+            total = 1,
+            wordCount = 6,
+            cueCount = 1,
+            text = "This episode is sponsored by BetterHelp.",
+            sentences = listOf(
+                com.example.player.SentenceSegment(
+                    speaker = "Speaker",
+                    text = "This episode is sponsored by BetterHelp.",
+                    startMs = 10_000L,
+                    endMs = 15_000L
+                )
+            )
+        )
+        val field = PodcastViewModel::class.java.getDeclaredField("_vozScanProgress")
+        field.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        (field.get(viewModel) as kotlinx.coroutines.flow.MutableStateFlow<com.example.player.ScanProgress?>).value = progress
+
+        val segments = TranscriptParser.parseTranscript("00:00 [Host] Welcome back to the show.")
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                TranscriptBottomSheet(
+                    transcriptSegments = segments,
+                    playbackPositionMs = 0L,
+                    episodeTitle = "Test episode",
+                    episodeId = "test-episode",
+                    manualAdRanges = emptyList(),
+                    viewModel = viewModel,
+                    onSegmentSelected = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("scan_full_text_button").assertExists()
     }
 }

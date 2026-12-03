@@ -5,30 +5,44 @@ import android.util.Log
 import com.example.data.AsrWindowEntity
 import com.example.data.AsrWindowStore
 import com.example.data.EpisodeEntity
-import com.example.data.ManualAdRangeCodec
 import com.example.util.EpisodeDownloader
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
 import java.io.File
 
-/** Status published after each window so the UI can fill in progressively. */
+enum class ScanPhase {
+    PREPARING,
+    DOWNLOADING_MODEL,
+    SCANNING,
+    COMPLETE,
+    NO_WINDOWS,
+    NO_AUDIO,
+    FAILED,
+    CANCELLED
+}
+
+/** Status and partial results published as the targeted audio scan advances. */
 data class ScanProgress(
+    val episodeId: String,
+    val phase: ScanPhase,
     val completed: Int,
     val total: Int,
     val wordCount: Int,
     val cueCount: Int,
     val text: String = "",
     val sentences: List<SentenceSegment> = emptyList(),
-    val skipRanges: List<SkipRange> = emptyList()
+    val skipRanges: List<SkipRange> = emptyList(),
+    val message: String = ""
 )
 
 /**
- * Transcribes a few predicted windows of the playing episode with the real Voz
+ * Transcribes the whole playing episode window by window with the real Voz
  * SDK, reuses completed windows from the cache, and publishes results as they
- * arrive. Nothing here waits on playback or on the model download.
+ * arrive. Playback never waits for this background scan.
  */
 class VozScanController(
     private val context: Context,
@@ -56,22 +70,75 @@ class VozScanController(
         siblings: List<EpisodeEntity>,
         onProgress: (ScanProgress) -> Unit
     ): VozTranscriptResult {
+        onProgress(
+            ScanProgress(
+                episodeId = episode.id,
+                phase = ScanPhase.PREPARING,
+                completed = 0,
+                total = 0,
+                wordCount = 0,
+                cueCount = 0,
+                message = "Preparing episode transcription"
+            )
+        )
         val durationMs = episode.durationSeconds * 1_000L
-        val patternEngine = PodcastAdPatternEngine()
-        val template = patternEngine.learnShowAdPattern(episode.podcastId, siblings)
-        val candidates = mutableListOf<LongRange>()
-        patternEngine.predictEpisodeAdSkips(episode, template).forEach { candidates.add(it.startMs..it.endMs) }
-        PodcastKeywordSpotter().parseAdIntervalsFromTranscript(episode.transcript)
-            .forEach { candidates.add(it.startMs..it.endMs) }
-        ManualAdRangeCodec.decode(episode.manualAdRanges).forEach { candidates.add(it.startMs..it.endMs) }
+        val windows = VozScanPlanner.plan(durationMs)
+        if (windows.isEmpty()) {
+            onProgress(
+                ScanProgress(
+                    episodeId = episode.id,
+                    phase = ScanPhase.NO_WINDOWS,
+                    completed = 0,
+                    total = 0,
+                    wordCount = 0,
+                    cueCount = 0,
+                    message = "No audio windows were planned for this episode"
+                )
+            )
+            return emptyResult(episode.id)
+        }
 
-        val windows = VozScanPlanner.plan(durationMs, candidates)
-        if (windows.isEmpty()) return emptyResult(episode.id)
-
-        val path = pathResolver(episode) ?: return emptyResult(episode.id)
+        val path = try {
+            pathResolver(episode)
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            Log.e(TAG, "Voz audio preparation failed", error)
+            onProgress(
+                ScanProgress(
+                    episodeId = episode.id,
+                    phase = ScanPhase.FAILED,
+                    completed = 0,
+                    total = windows.size,
+                    wordCount = 0,
+                    cueCount = 0,
+                    message = "Could not prepare episode audio"
+                )
+            )
+            return emptyResult(episode.id)
+        }
+        if (path == null) {
+            onProgress(
+                ScanProgress(
+                    episodeId = episode.id,
+                    phase = ScanPhase.NO_AUDIO,
+                    completed = 0,
+                    total = windows.size,
+                    wordCount = 0,
+                    cueCount = 0,
+                    message = "Episode audio is unavailable"
+                )
+            )
+            return emptyResult(episode.id)
+        }
         val identity = reader.audioIdentity(path)
-        val completed = store.load(episode.id).filter { window ->
+        val cachedWindows = store.load(episode.id).filter { window ->
             window.modelVersion == MODEL_VERSION && window.audioIdentity == identity
+        }
+        val completed = cachedWindows.filter { cached ->
+            windows.any { window -> cached.startMs <= window.startMs && cached.endMs >= window.endMs }
+        }
+        val completedWindowCount = windows.count { window ->
+            completed.any { it.startMs <= window.startMs && it.endMs >= window.endMs }
         }
         val todo = windows.filterNot { window ->
             completed.any { it.startMs <= window.startMs && it.endMs >= window.endMs }
@@ -84,84 +151,126 @@ class VozScanController(
                 Log.e(TAG, "Voz cache window ${window.startMs} is unreadable", error)
                 emptyList()
             }
+        }.filter { word ->
+            windows.any { window -> word.startMs < window.endMs && word.endMs > window.startMs }
         }.toMutableList()
 
         var latest = emptyResult(episode.id)
+        var latestProgress = ScanProgress(
+            episodeId = episode.id,
+            phase = ScanPhase.PREPARING,
+            completed = completedWindowCount,
+            total = windows.size,
+            wordCount = allWords.size,
+            cueCount = 0
+        )
 
-        fun publish(done: Int) {
+        fun publish(done: Int, phase: ScanPhase) {
             val unique = dedupeWords(allWords)
             val skips = VozCueDetector.detect(unique)
             val sentences = toSentences(unique, skips)
             latest = VozTranscriptResult(episode.id, sentences = sentences, skipRanges = skips)
-            onProgress(
-                ScanProgress(
-                    completed = done,
-                    total = windows.size,
-                    wordCount = unique.size,
-                    cueCount = skips.size,
-                    text = unique.joinToString(" ") { it.text },
-                    sentences = sentences,
-                    skipRanges = skips
-                )
+            latestProgress = ScanProgress(
+                episodeId = episode.id,
+                phase = phase,
+                completed = done,
+                total = windows.size,
+                wordCount = unique.size,
+                cueCount = skips.size,
+                text = unique.joinToString(" ") { it.text },
+                sentences = sentences,
+                skipRanges = skips
             )
+            onProgress(latestProgress)
         }
 
-        // Cached words are replayed immediately; they are the first usable cues.
-        publish(completed.size)
+        // Cached words are replayed immediately while audio/model setup continues.
+        publish(completedWindowCount, ScanPhase.PREPARING)
 
+        var failedWindows = 0
         if (todo.isNotEmpty()) {
-            engineFactory(context).use { engine ->
-                try {
-                    if (!engine.isDownloaded()) engine.download()
-                } catch (error: Exception) {
-                    Log.e(TAG, "Voz model download failed", error)
-                    return@use
-                }
-
-                todo.forEachIndexed { index, window ->
-                    if (!currentCoroutineContext().isActive) return@forEachIndexed
-                    val newWords = try {
-                        val samples = reader.readWindow(path, window.startMs, window.durationMs)
-                        if (samples.isEmpty()) emptyList()
-                        else {
-                            val transcription = engine.transcribe(samples, SAMPLE_RATE)
-                            val offsetSeconds = window.startMs / 1_000.0
-                            transcription.words.map { word ->
-                                TimedWord(
-                                    text = word.text,
-                                    startMs = ((word.start + offsetSeconds) * 1_000.0).toLong(),
-                                    endMs = ((word.end + offsetSeconds) * 1_000.0).toLong()
-                                )
-                            }
-                        }
-                    } catch (error: Exception) {
-                        Log.e(TAG, "Voz window ${window.startMs} failed", error)
-                        emptyList()
+            try {
+                engineFactory(context).use { engine ->
+                    if (!engine.isDownloaded()) {
+                        latestProgress = latestProgress.copy(
+                            phase = ScanPhase.DOWNLOADING_MODEL,
+                            message = "Downloading on-device speech model"
+                        )
+                        onProgress(latestProgress)
+                        engine.download()
                     }
 
-                    if (newWords.isNotEmpty()) {
-                        allWords.addAll(newWords)
-                        try {
-                            store.save(
-                                listOf(
-                                    AsrWindowEntity(
-                                        episodeId = episode.id,
-                                        startMs = window.startMs,
-                                        endMs = window.endMs,
-                                        wordsJson = wordsAdapter.toJson(newWords),
-                                        modelVersion = MODEL_VERSION,
-                                        audioIdentity = identity
+                    publish(completedWindowCount, ScanPhase.SCANNING)
+                    todo.forEachIndexed { index, window ->
+                        currentCoroutineContext().ensureActive()
+                        val newWords = try {
+                            val samples = reader.readWindow(path, window.startMs, window.durationMs)
+                            if (samples.isEmpty()) {
+                                failedWindows++
+                                Log.w(TAG, "Voz window ${window.startMs} decoded no audio samples")
+                                emptyList()
+                            } else {
+                                val transcription = engine.transcribe(samples, SAMPLE_RATE)
+                                val offsetSeconds = window.startMs / 1_000.0
+                                transcription.words.map { word ->
+                                    TimedWord(
+                                        text = word.text,
+                                        startMs = ((word.start + offsetSeconds) * 1_000.0).toLong(),
+                                        endMs = ((word.end + offsetSeconds) * 1_000.0).toLong()
+                                    )
+                                }
+                            }
+                        } catch (error: Exception) {
+                            if (error is CancellationException) throw error
+                            failedWindows++
+                            Log.e(TAG, "Voz window ${window.startMs} failed", error)
+                            emptyList()
+                        }
+
+                        if (newWords.isNotEmpty()) {
+                            allWords.addAll(newWords)
+                            try {
+                                store.save(
+                                    listOf(
+                                        AsrWindowEntity(
+                                            episodeId = episode.id,
+                                            startMs = window.startMs,
+                                            endMs = window.endMs,
+                                            wordsJson = wordsAdapter.toJson(newWords),
+                                            modelVersion = MODEL_VERSION,
+                                            audioIdentity = identity
+                                        )
                                     )
                                 )
-                            )
-                        } catch (error: Exception) {
-                            Log.e(TAG, "Voz cache save failed for ${window.startMs}", error)
+                            } catch (error: Exception) {
+                                Log.e(TAG, "Voz cache save failed for ${window.startMs}", error)
+                            }
                         }
+                        publish(completedWindowCount + index + 1, ScanPhase.SCANNING)
                     }
-                    publish(completed.size + index + 1)
                 }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                Log.e(TAG, "Voz scan setup failed", error)
+                onProgress(
+                    latestProgress.copy(
+                        phase = ScanPhase.FAILED,
+                        message = "Could not prepare the on-device speech model"
+                    )
+                )
+                return latest
             }
         }
+        currentCoroutineContext().ensureActive()
+        latestProgress = if (failedWindows > 0) {
+            latestProgress.copy(
+                phase = ScanPhase.FAILED,
+                message = "Some episode audio windows could not be transcribed"
+            )
+        } else {
+            latestProgress.copy(phase = ScanPhase.COMPLETE, message = "Episode transcription complete")
+        }
+        onProgress(latestProgress)
         return latest
     }
 

@@ -6,7 +6,9 @@ import android.content.Context
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,8 +40,9 @@ class ManualAdRangeRepositoryTest {
         val episode = testEpisode(durationSeconds = 100)
         database.podcastDao().insertEpisodes(listOf(episode))
 
-        repository.addManualAdRange(episode.id, ManualAdRange(80_000L, 120_000L))
-        repository.addManualAdRange(episode.id, ManualAdRange(80_000L, 120_000L))
+        assertTrue(repository.addManualAdRange(episode.id, ManualAdRange(80_000L, 120_000L)))
+        assertFalse(repository.addManualAdRange(episode.id, ManualAdRange(80_000L, 120_000L)))
+        assertFalse(repository.addManualAdRange(episode.id, ManualAdRange(100_000L, 120_000L)))
 
         val stored = database.podcastDao().getEpisodeById(episode.id)
         assertNotNull(stored)
@@ -54,8 +57,8 @@ class ManualAdRangeRepositoryTest {
         val episode = testEpisode(durationSeconds = 100)
         database.podcastDao().insertEpisodes(listOf(episode))
 
-        repository.addManualAdRange(episode.id, ManualAdRange(100_000L, 120_000L))
-        repository.addManualAdRange("missing", ManualAdRange(10_000L, 20_000L))
+        assertFalse(repository.addManualAdRange(episode.id, ManualAdRange(100_000L, 120_000L)))
+        assertFalse(repository.addManualAdRange("missing", ManualAdRange(10_000L, 20_000L)))
 
         assertEquals(emptyList<ManualAdRange>(), ManualAdRangeCodec.decode(
             database.podcastDao().getEpisodeById(episode.id)!!.manualAdRanges

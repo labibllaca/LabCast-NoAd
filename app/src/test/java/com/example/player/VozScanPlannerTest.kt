@@ -1,44 +1,52 @@
 package com.example.player
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VozScanPlannerTest {
     @Test
     fun openingWindowStartsAtZero() {
-        val w = VozScanPlanner.plan(3_600_000L, emptyList())
+        val w = VozScanPlanner.plan(3_600_000L)
         assertEquals(0L, w.first().startMs)
-        assertTrue(w.any { it.startMs == 0L && it.endMs == 60_000L })
+        assertEquals(60_000L, w.first().endMs)
     }
 
     @Test
-    fun candidateIsPaddedAndSplitIntoWindows() {
-        val w = VozScanPlanner.plan(3_600_000L, listOf(600_000L..660_000L))
-        val first = w.first { it.startMs in 540_000L..575_000L }
-        assertEquals(570_000L, first.startMs)
-        assertTrue(w.any { it.startMs == 627_000L })
+    fun consecutiveWindowsOverlapByThreeSeconds() {
+        val w = VozScanPlanner.plan(3_600_000L)
+        assertEquals(57_000L, w[1].startMs)
+        assertEquals(117_000L, w[1].endMs)
+        assertEquals(w[0].endMs - 3_000L, w[1].startMs)
     }
 
     @Test
-    fun overlappingCandidatesAreMerged() {
-        val w = VozScanPlanner.plan(3_600_000L, listOf(600_000L..660_000L, 640_000L..700_000L))
-        assertFalse(w.any { it.startMs == 610_000L })
-        assertTrue(w.any { it.startMs == 627_000L })
+    fun wholeEpisodeIsCoveredEndToEnd() {
+        val durationMs = 3_600_000L
+        val w = VozScanPlanner.plan(durationMs)
+        assertEquals(durationMs, w.last().endMs)
+        assertTrue(w.all { it.startMs >= 0L && it.endMs <= durationMs })
+        assertTrue(w.sumOf { it.durationMs } >= durationMs)
+        assertTrue(w.count() > 12)
     }
 
     @Test
-    fun windowsAreClampedToEpisodeEnd() {
-        val w = VozScanPlanner.plan(30_000L, listOf(10_000L..25_000L))
-        assertTrue(w.all { it.endMs <= 30_000L })
+    fun episodeBeyondTenMinutesIsPlannedPastTheOldCap() {
+        val w = VozScanPlanner.plan(3_600_000L)
+        assertTrue(w.any { it.startMs >= 600_000L })
+        assertTrue(w.any { it.startMs >= 3_000_000L })
     }
 
     @Test
-    fun coverageStaysUnderTwentyPercentAndCapIsTwelve() {
-        val many = (0..20).map { (it * 100_000L)..(it * 100_000L + 10_000L) }
-        val w = VozScanPlanner.plan(3_600_000L, many)
-        assertTrue(w.size <= VozScanPlanner.MAX_WINDOWS)
-        assertTrue(w.sumOf { it.durationMs } <= 3_600_000L * 0.2)
+    fun windowsAreClampedToShortEpisodeEnd() {
+        val w = VozScanPlanner.plan(30_000L)
+        assertEquals(1, w.size)
+        assertEquals(0L, w.first().startMs)
+        assertEquals(30_000L, w.first().endMs)
+    }
+
+    @Test
+    fun zeroDurationPlansNoWindows() {
+        assertTrue(VozScanPlanner.plan(0L).isEmpty())
     }
 }

@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.ImeAction
 import com.example.data.EpisodeEntity
 import com.example.data.PodcastEntity
 import com.example.network.PodcastSource
+import com.example.player.ScanPhase
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.WifiOff
@@ -70,6 +71,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.draw.blur
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.verticalScroll
@@ -3520,6 +3522,14 @@ fun FullPlayerScreen(
 
     val sleepTimerRemainingSec by viewModel.sleepTimerRemainingSeconds.collectAsStateWithLifecycle()
     val sleepTimerDurationMin by viewModel.sleepTimerDurationMinutes.collectAsStateWithLifecycle()
+    val playerStatusMessage by viewModel.playerStatusMessage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(playerStatusMessage) {
+        if (playerStatusMessage != null) {
+            kotlinx.coroutines.delay(2_500L)
+            viewModel.clearPlayerStatusMessage()
+        }
+    }
 
     if (episode == null) return
 
@@ -3531,19 +3541,42 @@ fun FullPlayerScreen(
         LocalConfiguration.current.screenHeightDp.dp
     )
     val playerArtwork: @Composable () -> Unit = {
-        // Big Center Artwork (Swipe down on image minimizes player view)
+        val density = LocalDensity.current
+        val swipeThresholdPx = with(density) { 72.dp.toPx() }
+        val collapseThresholdPx = with(density) { 20.dp.toPx() }
+        // Big Center Artwork (swipe down minimizes, horizontal swipe switches episodes)
         Box(
             modifier = Modifier
                 .size(artworkSize)
                 .clip(RoundedCornerShape(24.dp))
                 .background(colors.cardBackground)
                 .border(1.dp, if (isAdActive) AdGold else colors.itemBorder, RoundedCornerShape(24.dp))
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures { _, dragAmount ->
-                        if (dragAmount > 20f) {
-                            onCollapse()
+                .pointerInput(swipeThresholdPx, collapseThresholdPx) {
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    detectDragGestures(
+                        onDragStart = {
+                            totalDx = 0f
+                            totalDy = 0f
+                        },
+                        onDragEnd = {
+                            when (episodeSwipeAction(totalDx, totalDy, swipeThresholdPx, collapseThresholdPx)) {
+                                EpisodeSwipeAction.NEXT -> viewModel.playNextEpisode()
+                                EpisodeSwipeAction.PREVIOUS -> viewModel.playPreviousEpisode()
+                                EpisodeSwipeAction.COLLAPSE -> onCollapse()
+                                EpisodeSwipeAction.NONE -> Unit
+                            }
+                        },
+                        onDragCancel = {
+                            totalDx = 0f
+                            totalDy = 0f
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDx += dragAmount.x
+                            totalDy += dragAmount.y
                         }
-                    }
+                    )
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -4299,6 +4332,26 @@ fun FullPlayerScreen(
                 }
             }
 
+            playerStatusMessage?.let { message ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (colors.isDark) CyberGreen.copy(alpha = 0.14f) else LightPrimary.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("player_status_banner")
+                ) {
+                    Text(
+                        text = message,
+                        color = colors.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
             // Player Media Controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -4387,6 +4440,31 @@ fun FullPlayerScreen(
                         tint = colors.textPrimary,
                         modifier = Modifier.size(24.dp)
                     )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { viewModel.playPreviousEpisode() },
+                    border = BorderStroke(1.dp, colors.itemBorder),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("player_prev_episode")
+                ) {
+                    Text("‹ Folge", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    onClick = { viewModel.playNextEpisode() },
+                    border = BorderStroke(1.dp, colors.itemBorder),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("player_next_episode")
+                ) {
+                    Text("Folge ›", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -4489,6 +4567,8 @@ fun FullPlayerScreen(
                 transcriptSegments = transcriptSegments,
                 playbackPositionMs = playbackPositionMs,
                 episodeTitle = episode!!.title,
+                episodeId = episode!!.id,
+                manualAdRanges = ManualAdRangeCodec.decode(episode!!.manualAdRanges),
                 viewModel = viewModel,
                 onSegmentSelected = { startMs ->
                     viewModel.seekTo(startMs)
@@ -4684,24 +4764,25 @@ fun TranscriptBottomSheet(
     transcriptSegments: List<com.example.data.TranscriptSegment>,
     playbackPositionMs: Long,
     episodeTitle: String,
+    episodeId: String,
+    manualAdRanges: List<com.example.data.ManualAdRange> = emptyList(),
     viewModel: PodcastViewModel,
     onSegmentSelected: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = LocalCustomColors.current
     val primaryAccent = if (colors.isDark) CyberGreen else LightPrimary
-    val primaryAccentGlow = if (colors.isDark) CyberGreenGlow else LightPrimary
     val adAccent = if (colors.isDark) AdGold else Color(0xFFD97706)
 
     var searchQuery by remember { mutableStateOf("") }
     var filterSponsorsOnly by remember { mutableStateOf(false) }
+    var showFullscreenScanText by remember(episodeId) { mutableStateOf(false) }
 
-    val isSttScanning by viewModel.isSttScanning.collectAsStateWithLifecycle()
-    val sttLiveText by viewModel.sttLiveText.collectAsStateWithLifecycle()
-    val sttMatchedKeywords by viewModel.sttMatchedKeywords.collectAsStateWithLifecycle()
-    val sttConfidenceScore by viewModel.sttConfidenceScore.collectAsStateWithLifecycle()
+    val latestVozScanProgress by viewModel.vozScanProgress.collectAsStateWithLifecycle()
+    val scanProgress = scanProgressForEpisode(latestVozScanProgress, episodeId)
     val isTranscriptRefreshing by viewModel.isTranscriptRefreshing.collectAsStateWithLifecycle()
     val suggestedAdChunks by viewModel.suggestedAdChunks.collectAsStateWithLifecycle()
+    val playerStatusMessage by viewModel.playerStatusMessage.collectAsStateWithLifecycle()
 
     val filteredSegments = remember(transcriptSegments, searchQuery, filterSponsorsOnly) {
         transcriptSegments.filter { seg ->
@@ -4726,9 +4807,15 @@ fun TranscriptBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .wrapContentHeight()
+                .then(
+                    if (LocalIsLandscape.current) {
+                        Modifier.heightIn(max = LandscapeLayout.sheetMaxHeight(LocalConfiguration.current.screenHeightDp.dp))
+                    } else {
+                        Modifier.fillMaxHeight(0.92f)
+                    }
+                )
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 36.dp)
+                .padding(bottom = 16.dp)
         ) {
             // Header
             Row(
@@ -4821,7 +4908,24 @@ fun TranscriptBottomSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Speech-To-Text (STT) Live Ad Keyword Scanner Console Card
+            val activeScan = scanProgress?.phase in setOf(
+                ScanPhase.PREPARING,
+                ScanPhase.DOWNLOADING_MODEL,
+                ScanPhase.SCANNING
+            )
+            val scanStatus = if (scanProgress == null) {
+                "No episode transcription has reported progress for this episode yet."
+            } else when (scanProgress.phase) {
+                ScanPhase.PREPARING -> scanProgress.message.ifBlank { "Preparing audio windows…" }
+                ScanPhase.DOWNLOADING_MODEL -> scanProgress.message.ifBlank { "Preparing the speech model…" }
+                ScanPhase.SCANNING -> "Transcribing the episode (${scanProgress.completed}/${scanProgress.total})"
+                ScanPhase.COMPLETE -> scanProgress.message.ifBlank { "Episode transcription complete" }
+                ScanPhase.NO_WINDOWS -> scanProgress.message.ifBlank { "No audio windows were planned for this episode" }
+                ScanPhase.NO_AUDIO -> scanProgress.message.ifBlank { "Episode audio is unavailable" }
+                ScanPhase.FAILED -> scanProgress.message.ifBlank { "Episode transcription is incomplete" }
+                ScanPhase.CANCELLED -> scanProgress.message.ifBlank { "Episode transcription cancelled" }
+            }
+
             Card(
                 colors = CardDefaults.cardColors(containerColor = if (colors.isDark) DarkCharcoal else LightCard),
                 shape = RoundedCornerShape(14.dp),
@@ -4829,10 +4933,10 @@ fun TranscriptBottomSheet(
                     .fillMaxWidth()
                     .border(
                         1.dp,
-                        if (sttMatchedKeywords.isNotEmpty()) adAccent else primaryAccent.copy(alpha = 0.4f),
+                        if ((scanProgress?.cueCount ?: 0) > 0) adAccent else primaryAccent.copy(alpha = 0.4f),
                         RoundedCornerShape(14.dp)
                     )
-                    .testTag("stt_ad_scanner_card")
+                    .testTag("voz_ad_scan_card")
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(
@@ -4844,92 +4948,77 @@ fun TranscriptBottomSheet(
                             Icon(
                                 Icons.Default.RecordVoiceOver,
                                 contentDescription = null,
-                                tint = if (isSttScanning) primaryAccent else colors.textMuted,
+                                tint = if (activeScan) primaryAccent else colors.textMuted,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Speech-To-Text (STT) Ad Keyword Scanner",
+                                text = "Episode Transcription",
                                 color = colors.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
-
-                        Button(
-                            onClick = { viewModel.toggleSttScanner() },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isSttScanning) primaryAccent else (if (colors.isDark) DarkCharcoal else LightCanvas),
-                                contentColor = if (isSttScanning) (if (colors.isDark) ObsidianBlack else Color.White) else colors.textPrimary
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            border = if (!isSttScanning) BorderStroke(1.dp, colors.itemBorder) else null,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.height(28.dp).testTag("button_toggle_stt")
-                        ) {
-                            Text(
-                                text = if (isSttScanning) "Scanning ON" else "Start STT",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
+                        if (activeScan) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = primaryAccent,
+                                strokeWidth = 2.dp
                             )
                         }
                     }
 
-                    if (isSttScanning || sttLiveText.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = scanStatus,
+                        color = if (scanProgress?.phase == ScanPhase.FAILED) adAccent else colors.textMuted,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+
+                    if (scanProgress != null && scanProgress.total > 0) {
                         Spacer(modifier = Modifier.height(8.dp))
+                        if (scanProgress.phase == ScanPhase.SCANNING) {
+                            val fraction = scanProgress.completed.toFloat() / scanProgress.total.coerceAtLeast(1)
+                            LinearProgressIndicator(
+                                progress = { fraction.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(3.dp),
+                                color = primaryAccent,
+                                trackColor = colors.itemBorder
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
                         Text(
-                            text = "Live Transcribed Speech:",
+                            text = "${scanProgress.completed}/${scanProgress.total} windows · " +
+                                "${scanProgress.wordCount} words · ${scanProgress.cueCount} ad cues",
+                            color = colors.textMuted,
+                            fontSize = 10.sp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (scanProgress?.text?.isNotBlank() == true) {
+                                "Transkript der ganzen Folge"
+                            } else {
+                                "Transkribiert die ganze Folge während der Wiedergabe."
+                            },
                             color = colors.textMuted,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold
+                            lineHeight = 14.sp,
+                            modifier = Modifier.weight(1f)
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = if (sttLiveText.isNotEmpty()) "\"$sttLiveText\"" else "Listening for live audio speech...",
-                            color = colors.textPrimary,
-                            fontSize = 11.sp,
-                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                            lineHeight = 14.sp
-                        )
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        // Matched ad keywords badges
-                        Column(
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Ad Keywords Found",
-                                color = colors.textMuted,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-
-                            if (sttMatchedKeywords.isEmpty()) {
-                                Text(
-                                    text = "None in current speech window",
-                                    color = primaryAccentGlow,
-                                    fontSize = 10.sp
-                                )
-                            } else {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    items(sttMatchedKeywords) { kw ->
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = AdGold.copy(alpha = 0.25f),
-                                            border = BorderStroke(1.dp, AdGold)
-                                        ) {
-                                            Text(
-                                                text = "⚠️ $kw",
-                                                color = adAccent,
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Black,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
+                        if (scanProgress != null && (scanProgress.text.isNotBlank() || scanProgress.sentences.isNotEmpty())) {
+                            TextButton(
+                                onClick = { showFullscreenScanText = true },
+                                modifier = Modifier.testTag("scan_full_text_button")
+                            ) {
+                                Text("Volltext", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = primaryAccent)
                             }
                         }
                     }
@@ -4939,80 +5028,35 @@ fun TranscriptBottomSheet(
             Spacer(modifier = Modifier.height(12.dp))
 
             if (transcriptSegments.isEmpty()) {
-                // Clean empty state when episode has no transcript/script
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = if (colors.isDark) DarkCharcoal else LightCard),
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, colors.itemBorder, RoundedCornerShape(16.dp))
-                        .testTag("empty_transcript_card"),
-                    shape = RoundedCornerShape(16.dp)
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .background(if (colors.isDark) ObsidianBlack else LightCanvas, CircleShape)
-                                .border(1.dp, colors.itemBorder, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Default.Subtitles,
-                                contentDescription = null,
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "Kein Transkript vorhanden",
-                            color = colors.textPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Für diese Episode ist kein Skript oder Untertitel im Podcast-Feed hinterlegt.",
-                            color = colors.textMuted,
-                            fontSize = 12.sp,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            lineHeight = 17.sp
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Button(
-                            onClick = { viewModel.refreshCurrentEpisodeTranscript() },
-                            enabled = !isTranscriptRefreshing,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = primaryAccent,
-                                contentColor = if (colors.isDark) ObsidianBlack else Color.White
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("btn_sync_transcript_empty")
-                        ) {
-                            if (isTranscriptRefreshing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    color = if (colors.isDark) ObsidianBlack else Color.White,
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Wird geladen...", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            } else {
-                                Icon(
-                                    Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Transkript aktualisieren", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
+                    Icon(
+                        Icons.Default.Subtitles,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Kein Transkript vorhanden",
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Für diese Episode ist kein Skript oder Untertitel im Podcast-Feed hinterlegt.",
+                        color = colors.textMuted,
+                        fontSize = 12.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    )
                 }
             } else {
                 if (suggestedAdChunks.isNotEmpty()) {
@@ -5076,7 +5120,6 @@ fun TranscriptBottomSheet(
                     }
                 }
 
-                // Search & Ad Filter Bar
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -5141,46 +5184,33 @@ fun TranscriptBottomSheet(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 if (filteredSegments.isEmpty()) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = if (colors.isDark) DarkCharcoal else LightCard),
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, colors.itemBorder, RoundedCornerShape(16.dp)),
-                        shape = RoundedCornerShape(16.dp)
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                Icons.Default.SearchOff,
-                                contentDescription = null,
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(36.dp)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Keine passenden Zeilen gefunden",
-                                color = colors.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Überprüfe deine Suchbegriffe oder deaktiviere den Werbungsfilter.",
-                                color = colors.textMuted,
-                                fontSize = 12.sp,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
-                        }
+                        Icon(
+                            Icons.Default.SearchOff,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Keine passenden Zeilen gefunden",
+                            color = colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 } else {
                     val currentSec = playbackPositionMs / 1000
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
+                            .weight(1f)
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                     ) {
@@ -5201,11 +5231,7 @@ fun TranscriptBottomSheet(
                                             else -> if (colors.isDark) DarkCharcoal else LightCard
                                         }
                                     )
-                                    .height(
-                                        (64 + (
-                                            (segment.text.length / 60 + 1).coerceIn(1, 6) * 17
-                                            )).dp
-                                    )
+                                    .heightIn(min = 64.dp)
                                     .border(
                                         width = if (isCurrentLine || segment.isSponsor || suggestion != null) 2.dp else 1.5.dp,
                                         color = when {
@@ -5378,7 +5404,70 @@ fun TranscriptBottomSheet(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("refresh_transcript_footer"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Subtitles,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Skript aus RSS-Feed",
+                    color = colors.textMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { viewModel.refreshCurrentEpisodeTranscript() },
+                    enabled = !isTranscriptRefreshing,
+                    modifier = Modifier.testTag("btn_sync_transcript_empty")
+                ) {
+                    if (isTranscriptRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            color = primaryAccent,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Lädt...", fontSize = 11.sp, color = primaryAccent)
+                    } else {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = null,
+                            tint = primaryAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Transkript aktualisieren", fontSize = 11.sp, color = primaryAccent)
+                    }
+                }
+            }
         }
+    }
+
+    if (showFullscreenScanText) {
+        ScanTextFullscreenDialog(
+            episodeId = episodeId,
+            episodeTitle = episodeTitle,
+            durationMs = viewModel.currentPlayingEpisode.collectAsStateWithLifecycle().value
+                ?.durationSeconds?.times(1_000L) ?: 0L,
+            scanProgress = scanProgress,
+            transcriptSegments = transcriptSegments,
+            manualRangeCount = manualAdRanges.size,
+            statusMessage = playerStatusMessage,
+            onClearStatus = { viewModel.clearPlayerStatusMessage() },
+            onMarkAd = { start, end -> viewModel.addManualAdRangeFromTimestamps(episodeId, start, end) },
+            onDismiss = { showFullscreenScanText = false }
+        )
     }
 }
 

@@ -20,11 +20,14 @@ import com.example.player.ManualAdMarkSession
 import com.example.player.ManualAdSkipSelection
 import com.example.player.AutoSkipSelection
 import com.example.player.SkipRange
+import com.example.player.ScanPhase
+import com.example.player.ScanProgress
 import com.example.player.VozScanController
 import com.example.service.PodcastMediaService
 import com.example.shortcuts.AppShortcuts
 import com.example.shortcuts.RecentEpisodes
 import com.example.util.EpisodeDownloader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -209,6 +212,13 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     private val _sponsorSkipEvent = MutableStateFlow<String?>(null)
     val sponsorSkipEvent: StateFlow<String?> = _sponsorSkipEvent.asStateFlow()
 
+    private val _playerStatusMessage = MutableStateFlow<String?>(null)
+    val playerStatusMessage: StateFlow<String?> = _playerStatusMessage.asStateFlow()
+
+    fun clearPlayerStatusMessage() {
+        _playerStatusMessage.value = null
+    }
+
     fun clearSponsorSkipEvent() {
         _sponsorSkipEvent.value = null
     }
@@ -252,14 +262,51 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         _isManualAdRangeSaving.value = true
         viewModelScope.launch {
             try {
-                repository.addManualAdRange(episode.id, range)
-                syncManualAdRanges(episode.id, durationMs)
-                _sponsorSkipEvent.value = "Manual ad range saved for ${episode.title}."
+                val saved = repository.addManualAdRange(episode.id, range)
+                if (saved) {
+                    syncManualAdRanges(episode.id, durationMs)
+                    _sponsorSkipEvent.value = "Manual ad range saved for ${episode.title}."
+                } else {
+                    _sponsorSkipEvent.value = "Ad range was not saved: invalid or already marked."
+                }
             } catch (error: Exception) {
                 _sponsorSkipEvent.value = "Could not save manual ad range: ${error.message.orEmpty()}"
             } finally {
                 _isManualAdRangeSaving.value = false
                 _pendingManualAdStartMs.value = null
+            }
+        }
+    }
+
+    fun addManualAdRangeFromTimestamps(episodeId: String, startMs: Long, endMs: Long) {
+        val episode = _currentPlayingEpisode.value ?: return
+        if (_isManualAdRangeSaving.value) return
+        if (episode.id != episodeId) {
+            _playerStatusMessage.value = "Bereich nicht gespeichert: falsche Folge."
+            return
+        }
+        if (endMs <= startMs) {
+            _playerStatusMessage.value = "Bereich nicht gespeichert: Ende liegt vor dem Start."
+            return
+        }
+
+        _isManualAdRangeSaving.value = true
+        viewModelScope.launch {
+            try {
+                val saved = repository.addManualAdRange(episode.id, ManualAdRange(startMs, endMs))
+                if (saved) {
+                    syncManualAdRanges(episode.id, episode.durationSeconds.coerceAtLeast(0L) * 1000L)
+                    _playerStatusMessage.value =
+                        "Werbung markiert: ${formatDuration(startMs / 1000)}–${formatDuration(endMs / 1000)}"
+                } else {
+                    _playerStatusMessage.value =
+                        "Bereich nicht gespeichert: ungültig oder bereits markiert."
+                }
+            } catch (error: Exception) {
+                _playerStatusMessage.value =
+                    "Bereich konnte nicht gespeichert werden: ${error.message.orEmpty()}"
+            } finally {
+                _isManualAdRangeSaving.value = false
             }
         }
     }
@@ -340,19 +387,6 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     private val _lastAcousticAdAlert = MutableStateFlow<AcousticAdSegment?>(null)
     val lastAcousticAdAlert: StateFlow<AcousticAdSegment?> = _lastAcousticAdAlert.asStateFlow()
 
-    // Speech-To-Text (STT) Live Ad Keyword Scanner State
-    private val _isSttScanning = MutableStateFlow(false)
-    val isSttScanning: StateFlow<Boolean> = _isSttScanning.asStateFlow()
-
-    private val _sttLiveText = MutableStateFlow("")
-    val sttLiveText: StateFlow<String> = _sttLiveText.asStateFlow()
-
-    private val _sttMatchedKeywords = MutableStateFlow<List<String>>(emptyList())
-    val sttMatchedKeywords: StateFlow<List<String>> = _sttMatchedKeywords.asStateFlow()
-
-    private val _sttConfidenceScore = MutableStateFlow(0f)
-    val sttConfidenceScore: StateFlow<Float> = _sttConfidenceScore.asStateFlow()
-
     // Phase 2: Intro Music / Theme Jingle Skipper (e.g., Art of Manliness ~28s intro)
     private val _isIntroSkipEnabled = MutableStateFlow(true)
     val isIntroSkipEnabled: StateFlow<Boolean> = _isIntroSkipEnabled.asStateFlow()
@@ -363,12 +397,10 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     // Phase 3 & 4: Transcript Ad Intervals ("Sponsors" -> "And now back to the show")
     private val _detectedTranscriptAds = MutableStateFlow<List<AdSkipInterval>>(emptyList())
     val detectedTranscriptAds: StateFlow<List<AdSkipInterval>> = _detectedTranscriptAds.asStateFlow()
-    private val _vozTranscript = MutableStateFlow("")
-    val vozTranscript: StateFlow<String> = _vozTranscript.asStateFlow()
     private val _vozModelStatus = MutableStateFlow("Voz: nicht heruntergeladen")
     val vozModelStatus: StateFlow<String> = _vozModelStatus.asStateFlow()
-    private val _isVozScanning = MutableStateFlow(false)
-    val isVozScanning: StateFlow<Boolean> = _isVozScanning.asStateFlow()
+    private val _vozScanProgress = MutableStateFlow<ScanProgress?>(null)
+    val vozScanProgress: StateFlow<ScanProgress?> = _vozScanProgress.asStateFlow()
 
     private var lastSkippedTranscriptAdId: String? = null
 
@@ -398,42 +430,35 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         _upNextQueue.value = _upNextQueue.value.filter { it.id != episodeId }
     }
 
-    private val adKeywordDictionary = listOf(
-        "werbung", "werbepartner", "sponsor", "sponsorship", "sponsored by",
-        "brought to you by", "discount code", "promo code", "promocode", "special offer",
-        "commercial break", "ad break", "partner", "buy now", "link in description",
-        "ag1", "athletic greens", "betterhelp", "nordvpn", "expressvpn", "manscaped",
-        "square space", "babbel", "audible", "factor meals", "shopify"
-    )
+    private var pendingEpisodeSwitchId: String? = null
 
-    fun toggleSttScanner() {
-        _isSttScanning.value = !_isSttScanning.value
-        if (_isSttScanning.value) {
-            _sponsorSkipEvent.value = "Speech-to-Text STT Scanner Aktiviert"
-            scanSpeechTextForAds("")
-        } else {
-            _sttMatchedKeywords.value = emptyList()
-            _sttConfidenceScore.value = 0f
-            _sttLiveText.value = ""
+    fun playNextEpisode() {
+        if (pendingEpisodeSwitchId != null) return
+        val current = _currentPlayingEpisode.value ?: return
+        val target = nextEpisodeTarget(current, episodes.value, _upNextQueue.value)
+        if (target == null) {
+            _playerStatusMessage.value = "Keine weitere Folge gefunden."
+            return
         }
+        if (_upNextQueue.value.any { it.id == target.id }) {
+            _upNextQueue.value = _upNextQueue.value.filterNot { it.id == target.id }
+        }
+        pendingEpisodeSwitchId = target.id
+        _playerStatusMessage.value = "Nächste Folge: ${target.title}"
+        playEpisode(target, openPlayer = true)
     }
 
-    fun scanSpeechTextForAds(customText: String) {
-        _sttLiveText.value = customText
-        val lowerText = customText.lowercase(java.util.Locale.ROOT)
-        val matched = adKeywordDictionary.filter { keyword ->
-            lowerText.contains(keyword)
+    fun playPreviousEpisode() {
+        if (pendingEpisodeSwitchId != null) return
+        val current = _currentPlayingEpisode.value ?: return
+        val target = previousEpisodeTarget(current, episodes.value)
+        if (target == null) {
+            _playerStatusMessage.value = "Keine vorherige Folge gefunden."
+            return
         }
-        _sttMatchedKeywords.value = matched
-        if (matched.isNotEmpty()) {
-            val score = (matched.size * 0.35f + 0.30f).coerceAtMost(0.98f)
-            _sttConfidenceScore.value = score
-            if (_isAutoAdSkipEnabled.value) {
-                _sponsorSkipEvent.value = "STT Ad Keyword erkannt: ${matched.joinToString(", ")}"
-            }
-        } else {
-            _sttConfidenceScore.value = 0.05f
-        }
+        pendingEpisodeSwitchId = target.id
+        _playerStatusMessage.value = "Vorherige Folge: ${target.title}"
+        playEpisode(target, openPlayer = true)
     }
 
     // Transcript refresh state
@@ -1342,19 +1367,6 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
 
     private var metadataRefreshJob: kotlinx.coroutines.Job? = null
 
-    private fun vozIntervals(skips: List<SkipRange>): List<AdSkipInterval> = skips.map { skip ->
-        AdSkipInterval(
-            id = skip.id,
-            startMs = skip.startMs,
-            endMs = skip.endMs,
-            triggerWord = "Voz: ${skip.label}",
-            resumeWord = if (skip.isAutoSkipEligible) "Hauptteil" else "—",
-            confidence = skip.confidence,
-            source = "Desert Ant Voz STT",
-            isAutoSkipEligible = skip.isAutoSkipEligible
-        )
-    }
-
     // Media Player control
     fun playEpisodeById(episodeId: String, openPlayer: Boolean = true) {
         viewModelScope.launch {
@@ -1368,7 +1380,8 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         }
 
         viewModelScope.launch {
-            // Save state of previous playing episode if it exists
+            try {
+                // Save state of previous playing episode if it exists
             val prev = _currentPlayingEpisode.value
             if (prev?.id != episode.id) {
                 chapterSponsorSkipGuard.reset()
@@ -1379,7 +1392,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                 repository.updateEpisodeProgress(prev.id, _playbackPositionMs.value, prev.isCompleted)
             }
 
-            var currentEp = episode
+            var currentEp = repository.getEpisodeById(episode.id) ?: episode
             val playedAt = System.currentTimeMillis()
             repository.updateLastPlayedAt(currentEp.id, playedAt)
             currentEp = currentEp.copy(lastPlayedAt = playedAt)
@@ -1468,6 +1481,11 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
 
             // UPDATE METADATA AFTERWARDS (Description, Chapters, Transcript, Acoustic DAI Waveform)
             refreshMetadataAfterwards(currentEp)
+            } finally {
+                if (pendingEpisodeSwitchId == episode.id) {
+                    pendingEpisodeSwitchId = null
+                }
+            }
         }
     }
 
@@ -1528,12 +1546,6 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                 val detectedIntro = keywordSpotter.detectIntroMusic(currentEp.podcastTitle, currentEp.transcript, currentEp.chapters)
                     ?: audioWaveDetector.detectMusicIntroAcoustics(currentEp.podcastTitle, currentEp.id, currentEp.durationSeconds)
 
-                val manualAdIntervals = ManualAdSkipSelection.intervals(
-                    currentEp.id,
-                    ManualAdRangeCodec.decode(currentEp.manualAdRanges),
-                    currentEp.durationSeconds.coerceAtLeast(0L) * 1000L
-                )
-
                 // 3b. Real on-device Voz scanning of a few predicted windows. Playback
                 // never waits for this; results arrive window by window.
                 val siblingEpisodes = repository.getEpisodesForPodcast(currentEp.podcastId).firstOrNull() ?: emptyList()
@@ -1543,29 +1555,60 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                 )
                 val vozResult = try {
                     vozController.scan(currentEp, siblingEpisodes) { progress ->
-                        viewModelScope.launch(Dispatchers.Main) {
-                            _isVozScanning.value = true
-                            _vozModelStatus.value = "Voz: bereit"
-                            _vozTranscript.value = progress.text
-                            _detectedTranscriptAds.value = (
-                                manualAdIntervals + transcriptAds + vozIntervals(progress.skipRanges)
-                                ).distinctBy { it.id }
-                            Log.i(
-                                "PodcastPlayer",
-                                "Voz: Fenster ${progress.completed}/${progress.total}: " +
-                                    "${progress.wordCount} Wörter, ${progress.cueCount} Cues."
+                        _vozScanProgress.value = progress
+                        _vozModelStatus.value = when (progress.phase) {
+                            ScanPhase.PREPARING -> "Voz: bereitet Scan vor"
+                            ScanPhase.DOWNLOADING_MODEL -> "Voz: Modell wird geladen"
+                            ScanPhase.SCANNING -> "Voz: bereit"
+                            ScanPhase.COMPLETE -> "Voz: Scan abgeschlossen"
+                            ScanPhase.NO_WINDOWS -> "Voz: keine Werbefenster gefunden"
+                            ScanPhase.NO_AUDIO, ScanPhase.FAILED -> "Voz: nicht verfügbar"
+                            ScanPhase.CANCELLED -> "Voz: Scan abgebrochen"
+                        }
+                        _detectedTranscriptAds.value = combineAdIntervals(
+                            _currentPlayingEpisode.value?.takeIf { it.id == currentEp.id } ?: currentEp,
+                            transcriptAds,
+                            progress.skipRanges
+                        )
+                        Log.i(
+                            "PodcastPlayer",
+                            "Voz ${progress.phase}: Fenster ${progress.completed}/${progress.total}: " +
+                                "${progress.wordCount} Wörter, ${progress.cueCount} Cues."
+                        )
+                    }
+                } catch (error: CancellationException) {
+                    _vozScanProgress.value
+                        ?.takeIf { it.episodeId == currentEp.id }
+                        ?.let { cancelled ->
+                            _vozScanProgress.value = cancelled.copy(
+                                phase = ScanPhase.CANCELLED,
+                                message = "Scan cancelled"
                             )
                         }
-                    }
+                    throw error
+                } catch (error: Exception) {
+                    _vozScanProgress.value
+                        ?.takeIf { it.episodeId == currentEp.id }
+                        ?.let { failed ->
+                            _vozScanProgress.value = failed.copy(
+                                phase = ScanPhase.FAILED,
+                                message = "Targeted audio scan failed"
+                            )
+                        }
+                    throw error
                 } finally {
-                    withContext(Dispatchers.Main) {
-                        _isVozScanning.value = false
+                    val lastProgress = _vozScanProgress.value
+                    if (lastProgress != null && lastProgress.episodeId == currentEp.id &&
+                        lastProgress.phase in setOf(ScanPhase.PREPARING, ScanPhase.DOWNLOADING_MODEL, ScanPhase.SCANNING)
+                    ) {
+                        _vozScanProgress.value = lastProgress.copy(
+                            phase = ScanPhase.FAILED,
+                            message = "Targeted audio scan stopped"
+                        )
                     }
                 }
 
-                val combinedAdIntervals = (
-                    manualAdIntervals + transcriptAds + vozIntervals(vozResult.skipRanges)
-                    ).distinctBy { it.id }
+                val combinedAdIntervals = combineAdIntervals(currentEp, transcriptAds, vozResult.skipRanges)
 
                 withContext(Dispatchers.Main) {
                     _waveformAmplitudes.value = waveform
@@ -1574,7 +1617,11 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
                     _detectedIntroMusic.value = detectedIntro
 
                     val adCount = combinedAdIntervals.size
-                    val statusLine = "Voz: echte Fenster-Transkription abgeschlossen für '${currentEp.title}' ($adCount Werbesegmente)."
+                    val scanPhase = _vozScanProgress.value
+                        ?.takeIf { it.episodeId == currentEp.id }
+                        ?.phase
+                    val statusLine = "Voz: gezielter Audio-Scan ${vozScanOutcomeLabel(scanPhase)} " +
+                        "für '${currentEp.title}' ($adCount Werbesegmente)."
                     Log.i("PodcastPlayer", statusLine)
                     viewModelScope.launch {
                         repository.addSyncLog("Voz", statusLine)

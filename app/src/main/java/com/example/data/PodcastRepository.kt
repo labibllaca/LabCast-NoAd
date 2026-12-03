@@ -47,17 +47,18 @@ class PodcastRepository(private val podcastDao: PodcastDao) {
         podcastDao.updateEpisode(episode.copy(publishTimestamp = ts))
     }
 
-    suspend fun addManualAdRange(episodeId: String, range: ManualAdRange) {
-        val episode = podcastDao.getEpisodeById(episodeId) ?: return
+    suspend fun addManualAdRange(episodeId: String, range: ManualAdRange): Boolean {
+        val episode = podcastDao.getEpisodeById(episodeId) ?: return false
         val durationMs = episode.durationSeconds.coerceAtLeast(0L) * 1000L
-        val clamped = ManualAdRangeCodec.clamp(range, durationMs) ?: return
+        val clamped = ManualAdRangeCodec.clamp(range, durationMs) ?: return false
         val existing = ManualAdRangeCodec.decode(episode.manualAdRanges)
-        if (clamped in existing) return
+        if (clamped in existing) return false
 
         podcastDao.updateManualAdRanges(
             episodeId = episodeId,
             encodedRanges = ManualAdRangeCodec.encode(existing + clamped)
         )
+        return true
     }
 
     suspend fun updateManualAdRange(episodeId: String, target: ManualAdRange, replacement: ManualAdRange) {
