@@ -4914,16 +4914,16 @@ fun TranscriptBottomSheet(
                 ScanPhase.SCANNING
             )
             val scanStatus = if (scanProgress == null) {
-                "No targeted audio scan has reported progress for this episode yet."
+                "No episode transcription has reported progress for this episode yet."
             } else when (scanProgress.phase) {
                 ScanPhase.PREPARING -> scanProgress.message.ifBlank { "Preparing audio windows…" }
                 ScanPhase.DOWNLOADING_MODEL -> scanProgress.message.ifBlank { "Preparing the speech model…" }
-                ScanPhase.SCANNING -> "Transcribing selected ad windows (${scanProgress.completed}/${scanProgress.total})"
-                ScanPhase.COMPLETE -> scanProgress.message.ifBlank { "Targeted audio scan complete" }
-                ScanPhase.NO_WINDOWS -> scanProgress.message.ifBlank { "No ad windows were selected for scanning" }
+                ScanPhase.SCANNING -> "Transcribing the episode (${scanProgress.completed}/${scanProgress.total})"
+                ScanPhase.COMPLETE -> scanProgress.message.ifBlank { "Episode transcription complete" }
+                ScanPhase.NO_WINDOWS -> scanProgress.message.ifBlank { "No audio windows were planned for this episode" }
                 ScanPhase.NO_AUDIO -> scanProgress.message.ifBlank { "Episode audio is unavailable" }
-                ScanPhase.FAILED -> scanProgress.message.ifBlank { "Targeted audio scan failed" }
-                ScanPhase.CANCELLED -> scanProgress.message.ifBlank { "Targeted audio scan cancelled" }
+                ScanPhase.FAILED -> scanProgress.message.ifBlank { "Episode transcription is incomplete" }
+                ScanPhase.CANCELLED -> scanProgress.message.ifBlank { "Episode transcription cancelled" }
             }
 
             Card(
@@ -4953,7 +4953,7 @@ fun TranscriptBottomSheet(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Targeted Ad-Window Audio Scan",
+                                text = "Episode Transcription",
                                 color = colors.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
@@ -5004,9 +5004,9 @@ fun TranscriptBottomSheet(
                     ) {
                         Text(
                             text = if (scanProgress?.text?.isNotBlank() == true) {
-                                "Teiltext aus ausgewählten Ad-Fenstern"
+                                "Transkript der ganzen Folge"
                             } else {
-                                "Prüft ausgewählte Ad-Fenster während der Wiedergabe."
+                                "Transkribiert die ganze Folge während der Wiedergabe."
                             },
                             color = colors.textMuted,
                             fontSize = 10.sp,

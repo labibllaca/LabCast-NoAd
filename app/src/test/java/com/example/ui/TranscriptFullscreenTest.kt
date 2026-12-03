@@ -35,7 +35,7 @@ class TranscriptFullscreenTest {
         val rows = selectableTextRows(progress, transcriptSegments = emptyList(), durationMs = 100_000L)
 
         assertEquals(listOf(10_000L to 15_000L, 15_000L to 25_000L), rows.map { it.startMs to it.endMs })
-        assertEquals("Gezielte Ad-Fenster", selectableTextSourceLabel(progress, emptyList()))
+        assertEquals("Ganze Folge", selectableTextSourceLabel(progress, emptyList()))
     }
 
     @Test

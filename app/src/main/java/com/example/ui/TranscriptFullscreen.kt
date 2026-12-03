@@ -84,7 +84,7 @@ internal fun selectableTextSourceLabel(
     scanProgress: ScanProgress?,
     transcriptSegments: List<TranscriptSegment>
 ): String = when {
-    !scanProgress?.sentences.isNullOrEmpty() -> "Gezielte Ad-Fenster"
+    !scanProgress?.sentences.isNullOrEmpty() -> "Ganze Folge"
     transcriptSegments.isNotEmpty() -> "Skript"
     else -> ""
 }
@@ -151,7 +151,7 @@ fun ScanTextFullscreenDialog(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Ad-Fenster-Text",
+                            text = "Episoden-Transkript",
                             color = colors.textPrimary,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Black,
@@ -207,8 +207,8 @@ fun ScanTextFullscreenDialog(
                     ) {
                         SelectionContainer {
                             Text(
-                                text = scanProgress?.text?.ifBlank { "Kein Text aus den ausgewählten Werbefenstern verfügbar." }
-                                    ?: "Kein Text aus den ausgewählten Werbefenstern verfügbar.",
+                                text = scanProgress?.text?.ifBlank { "Kein Transkript verfügbar." }
+                                    ?: "Kein Transkript verfügbar.",
                                 color = colors.textPrimary,
                                 fontSize = 14.sp,
                                 lineHeight = 21.sp

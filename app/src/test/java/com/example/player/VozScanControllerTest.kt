@@ -180,24 +180,26 @@ class VozScanControllerTest {
     }
 
     @Test
-    fun clipsCachedWordsToCurrentPlannedWindows() = runBlocking {
-        val staleText = "Outside current planned windows"
-        val oldWideWindow = AsrWindowEntity(
+    fun clipsCachedWordsToEpisodeDuration() = runBlocking {
+        val insideText = "Inside the episode"
+        val outsideText = "Beyond the episode end"
+        val wideWindow = AsrWindowEntity(
             episodeId = "e1",
-            startMs = 970_000L,
-            endMs = 1_120_000L,
-            wordsJson = "[{\"text\":\"$staleText\",\"startMs\":1100000,\"endMs\":1100900}]",
+            startMs = 3_500_000L,
+            endMs = 3_700_000L,
+            wordsJson = "[{\"text\":\"$insideText\",\"startMs\":3560000,\"endMs\":3560900}," +
+                "{\"text\":\"$outsideText\",\"startMs\":3650000,\"endMs\":3650900}]",
             modelVersion = "6.0.0",
             audioIdentity = "100:200"
         )
         val published = mutableListOf<ScanProgress>()
 
-        controller(FakeEngine(), FakeStore(listOf(oldWideWindow)))
-            .scan(episode.copy(manualAdRanges = "1000000-1010000"), emptyList()) {
-                published.add(it)
-            }
+        controller(FakeEngine(), FakeStore(listOf(wideWindow))).scan(episode, emptyList()) {
+            published.add(it)
+        }
 
-        assertTrue(published.none { staleText in it.text })
+        assertTrue(published.any { insideText in it.text })
+        assertTrue(published.none { outsideText in it.text })
     }
 
     @Test

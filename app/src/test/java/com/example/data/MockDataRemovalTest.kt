@@ -55,7 +55,7 @@ class MockDataRemovalTest {
             audioUrl = "https://example.invalid/audio.mp3"
         )
 
-        val windows = VozScanPlanner.plan(episode.durationSeconds * 1_000L, emptyList())
+        val windows = VozScanPlanner.plan(episode.durationSeconds * 1_000L)
 
         assertTrue(windows.isNotEmpty())
         assertTrue(VozCueDetector.detect(emptyList()).isEmpty())
