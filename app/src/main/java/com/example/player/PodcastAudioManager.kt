@@ -32,6 +32,7 @@ class PodcastAudioManager(private val context: Context) {
     private var isPlaybackRequested = false
     private var currentUrlOrPath: String? = null
     private var requestedStartPositionMs: Long = 0L
+    private var pendingSeekMs: Long? = null
     private var currentVolume: Float = 1.0f
     private var currentSpeed: Float = 1.0f
 
@@ -72,6 +73,7 @@ class PodcastAudioManager(private val context: Context) {
         isPlaybackRequested = true
         currentUrlOrPath = urlOrPath
         requestedStartPositionMs = startPositionMs
+        pendingSeekMs = null
         _isBuffering.value = true
         _isPrepared.value = false
 
@@ -147,10 +149,8 @@ class PodcastAudioManager(private val context: Context) {
                         }
                     } catch (_: Exception) {}
                     Log.i("PodcastAudioManager", "Local file prepared successfully (${file.length()} bytes). Duration: ${mp.duration}ms")
+                    applyPreparedStart(mp, startPositionMs)
                     if (isPlaybackRequested) {
-                        if (startPositionMs > 0 && startPositionMs < mp.duration) {
-                            mp.seekTo(startPositionMs.toInt())
-                        }
                         mp.start()
                     }
                 }
@@ -205,10 +205,8 @@ class PodcastAudioManager(private val context: Context) {
                         }
                     } catch (_: Exception) {}
                     Log.i("PodcastAudioManager", "Stream prepared successfully. Duration: ${mp.duration}ms")
+                    applyPreparedStart(mp, startPositionMs)
                     if (isPlaybackRequested) {
-                        if (startPositionMs > 0 && startPositionMs < mp.duration) {
-                            mp.seekTo(startPositionMs.toInt())
-                        }
                         mp.start()
                     }
                 }
@@ -286,16 +284,35 @@ class PodcastAudioManager(private val context: Context) {
         val msg = "[SYSTEM-CONSOLE-AUDIO] SEEK TO ${positionMs}ms"
         Log.i("PodcastAudioManager", msg)
         System.out.println(msg)
+
+        if (!_isPrepared.value || mediaPlayer == null) {
+            // Skipping an ad can happen before MediaPlayer finishes preparing. Keep the target
+            // and apply it in onPrepared instead of silently dropping the seek.
+            pendingSeekMs = positionMs
+            return
+        }
         try {
-            if (_isPrepared.value && mediaPlayer != null) {
-                mediaPlayer?.seekTo(positionMs.toInt())
-            }
+            mediaPlayer?.seekTo(positionMs.toInt())
         } catch (_: Exception) {}
+    }
+
+    private fun applyPreparedStart(mp: MediaPlayer, initialStartMs: Long) {
+        val seekTarget = resolveInitialSeekPosition(
+            pendingSeekMs = pendingSeekMs,
+            fallbackStartMs = initialStartMs,
+            durationMs = mp.duration.toLong()
+        )
+        pendingSeekMs = null
+        requestedStartPositionMs = seekTarget
+        if (seekTarget > 0L && seekTarget != mp.currentPosition.toLong()) {
+            mp.seekTo(seekTarget.toInt())
+        }
     }
 
     @Synchronized
     fun stop() {
         isPlaybackRequested = false
+        pendingSeekMs = null
         _isBuffering.value = false
         _isPrepared.value = false
         val msg = "[SYSTEM-CONSOLE-AUDIO] STOPPED"
@@ -313,7 +330,7 @@ class PodcastAudioManager(private val context: Context) {
             if (mediaPlayer != null && _isPrepared.value) {
                 mediaPlayer!!.currentPosition.toLong()
             } else {
-                requestedStartPositionMs
+                pendingSeekMs ?: requestedStartPositionMs
             }
         } catch (_: Exception) {
             requestedStartPositionMs
@@ -336,4 +353,18 @@ class PodcastAudioManager(private val context: Context) {
         stop()
         scope.cancel()
     }
+}
+
+/**
+ * Chooses the position to apply once MediaPlayer is prepared. A seek requested while the player
+ * was still preparing wins over the position the episode was originally started at.
+ */
+internal fun resolveInitialSeekPosition(
+    pendingSeekMs: Long?,
+    fallbackStartMs: Long,
+    durationMs: Long
+): Long {
+    val requested = pendingSeekMs ?: fallbackStartMs
+    if (requested <= 0L) return 0L
+    return if (durationMs > 0L) requested.coerceAtMost(durationMs) else requested
 }

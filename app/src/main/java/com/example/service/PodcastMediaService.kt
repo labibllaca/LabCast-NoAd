@@ -18,6 +18,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import coil.Coil
@@ -230,7 +231,7 @@ class PodcastMediaService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: return START_STICKY
+        val action = intent?.action ?: return START_NOT_STICKY
         Log.i(TAG, "[SYSTEM CONTROL LAYER] onStartCommand action=$action")
 
         when (action) {
@@ -516,8 +517,30 @@ class PodcastMediaService : Service() {
         serviceScope.launch {
             audioManagerEngine.isBuffering.collect { buffering ->
                 PodcastPlayerHub.isBuffering.value = buffering
-                if (buffering) {
-                    updatePlaybackState(PlaybackState.STATE_BUFFERING, audioManagerEngine.getCurrentPosition(), 0.0f)
+                val playing = PodcastPlayerHub.isPlaying.value
+                when {
+                    buffering && playing -> {
+                        updatePlaybackState(
+                            PlaybackState.STATE_BUFFERING,
+                            audioManagerEngine.getCurrentPosition(),
+                            0.0f
+                        )
+                    }
+                    !buffering && playing -> {
+                        updatePlaybackState(
+                            PlaybackState.STATE_PLAYING,
+                            audioManagerEngine.getCurrentPosition(),
+                            1.0f
+                        )
+                        updateNotification(isPlaying = true)
+                    }
+                    !buffering -> {
+                        updatePlaybackState(
+                            PlaybackState.STATE_PAUSED,
+                            audioManagerEngine.getCurrentPosition(),
+                            0.0f
+                        )
+                    }
                 }
             }
         }
@@ -596,17 +619,18 @@ class PodcastMediaService : Service() {
         acquireLocks()
         registerNoisyReceiver()
 
-        // 1. Immediately launch into Foreground Service mode with MediaStyle notification
+        // 1. Mark the session as actively playing before the notification is posted, so the
+        // platform always sees a user-engaged media session linked to the FGS notification.
+        updateMediaMetadata(episode, artworkBitmap = null)
+        updatePlaybackState(PlaybackState.STATE_PLAYING, startPos, 1.0f)
+
+        // 2. Immediately launch into Foreground Service mode with MediaStyle notification
         val initialNotification = buildNotification(episode, isPlaying = true, artwork = null)
         startServiceInForeground(initialNotification)
 
-        // 2. Update MediaSession metadata
-        updateMediaMetadata(episode, artworkBitmap = null)
-        updatePlaybackState(PlaybackState.STATE_BUFFERING, startPos, 0.0f)
-
-        // 3. Start audio stream / local file
+        // 3. Start audio stream / local file. Buffering callbacks own the state from here on;
+        // setting PLAYING after play() would overwrite a synchronous error state.
         audioManagerEngine.play(audioTarget, startPos)
-        updatePlaybackState(PlaybackState.STATE_PLAYING, startPos, 1.0f)
 
         // 4. Asynchronously fetch rich cover art for notification & system lockscreen
         loadArtworkBitmap(episode.podcastCoverUrl)
@@ -701,9 +725,15 @@ class PodcastMediaService : Service() {
                 PlaybackState.ACTION_SKIP_TO_NEXT or
                 PlaybackState.ACTION_SKIP_TO_PREVIOUS
 
+        val effectiveSpeed = if (state == PlaybackState.STATE_PLAYING) {
+            PodcastPlayerHub.playbackSpeed.value.coerceAtLeast(0.25f)
+        } else {
+            0.0f
+        }
+
         val playbackState = PlaybackState.Builder()
             .setActions(actions)
-            .setState(state, positionMs, speed)
+            .setState(state, positionMs, effectiveSpeed, SystemClock.elapsedRealtime())
             .build()
 
         mediaSession?.setPlaybackState(playbackState)
@@ -785,6 +815,10 @@ class PodcastMediaService : Service() {
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setOngoing(isPlaying)
             .setOnlyAlertOnce(true)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
 
         if (artwork != null) {
             builder.setLargeIcon(artwork)
@@ -870,19 +904,31 @@ class PodcastMediaService : Service() {
             isServiceForeground = true
         } catch (e: Exception) {
             Log.e(TAG, "Error starting foreground service: ${e.message}", e)
+            // Keep the existing media notification visible even if the platform rejects the
+            // foreground re-assert (for example while a background-start restriction is active).
+            try {
+                getSystemService(NotificationManager::class.java)
+                    ?.notify(NOTIFICATION_ID, notification)
+            } catch (notifyError: Exception) {
+                Log.e(TAG, "Error updating media notification: ${notifyError.message}", notifyError)
+            }
         }
     }
 
     private fun updateNotification(isPlaying: Boolean = PodcastPlayerHub.isPlaying.value) {
-        if (!isServiceForeground && !isPlaying) return
+        if (!isServiceForeground || activeEpisode == null) return
         val notif = buildNotification(activeEpisode, isPlaying, currentArtworkBitmap)
-        val nm = getSystemService(NotificationManager::class.java)
-        nm?.notify(NOTIFICATION_ID, notif)
+        // Re-assert the foreground service together with its notification. A plain notify()
+        // update can lose FLAG_FOREGROUND_SERVICE when the media notification is re-posted.
+        startServiceInForeground(notif)
     }
 
     override fun onDestroy() {
         super.onDestroy()
         Log.i(TAG, "[SYSTEM CONTROL LAYER] Destroying PodcastMediaService")
+        PodcastPlayerHub.isPlaying.value = false
+        PodcastPlayerHub.isBuffering.value = false
+        isServiceForeground = false
         unregisterNoisyReceiver()
         PodcastPlayerHub.onSetVolume = null
         PodcastPlayerHub.onSetSpeed = null
